@@ -1,0 +1,22 @@
+name: Lucifen OpenHarmony input
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Reviewed core SemVer
+        required: true
+        type: string
+      upload:
+        description: Retain the input as a private Actions artifact
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  prepare:
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@f6fa5526c628d0c7e1de507286bd8edeb1621665
+    with:
+      corekit-rev: f6fa5526c628d0c7e1de507286bd8edeb1621665
+      kind: lucifen
+      version: ${{ inputs.version }}
+      upload: ${{ inputs.upload }}
