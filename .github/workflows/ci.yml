@@ -1,0 +1,37 @@
+name: Lucifen native CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: x86_64-pc-windows-msvc
+    runs-on: windows-2022
+    env:
+      CARGO_INCREMENTAL: '0'
+      COREKIT_REF: d3a78f6b55955f88fe878b16c972dbd0f784776d
+      TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Lucifen
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Lucifen
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU-CoreKit
+          ref: ${{ env.COREKIT_REF }}
+          token: ${{ secrets.COREKIT_READ_TOKEN || github.token }}
+          path: CoreKit
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: cargo build --locked --workspace --target $env:TARGET
+      - run: cargo test --locked --workspace --target $env:TARGET

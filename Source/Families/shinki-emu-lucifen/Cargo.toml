@@ -1,0 +1,28 @@
+[package]
+name = "shinki-emu-lucifen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+dynamic-plugin-export = []
+
+[dependencies]
+shinki-emu-lucifen-formats.workspace = true
+encoding_rs.workspace = true
+object.workspace = true
+kira.workspace = true
+roukaku-media-core.workspace = true
+roukaku-core.workspace = true
+roukaku-text.workspace = true
+tempfile.workspace = true
+time = { workspace = true, features = ["local-offset"] }
+shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
+shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio"] }
+
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+shinki-emu-sdk = { workspace = true, features = ["device-audio"] }
+
+[build-dependencies]
+shinki-emu-build.workspace = true

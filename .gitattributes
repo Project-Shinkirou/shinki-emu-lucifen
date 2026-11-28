@@ -1,0 +1,1 @@
+Assets/Fonts/*.ttf -filter -diff -merge -text
