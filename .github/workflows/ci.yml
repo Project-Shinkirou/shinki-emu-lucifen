@@ -3,6 +3,15 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Exact release-candidate SemVer (no v prefix)
+        required: true
+        type: string
+      upload_reviewed_artifact:
+        description: Upload the CI artifact in a public repository after license review
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -12,8 +21,13 @@ jobs:
     runs-on: windows-2022
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: d3a78f6b55955f88fe878b16c972dbd0f784776d
+      COREKIT_REF: 58d00070ebe02030de1cde9e3d91abd696201067
       TARGET: x86_64-pc-windows-msvc
+      CORE_REPO: https://github.com/${{ github.repository }}
+      CORE_PLUGIN: shinki.emu.lucifen
+      CORE_PRODUCER: shinki-emu-lucifen
+      CORE_LIBRARY_PACKAGE: shinki-emu-core-shinki-emu-lucifen
+      SHINKI_EMU_PRODUCT_SOURCE_COMMIT: ${{ github.sha }}
     defaults:
       run:
         shell: pwsh
@@ -21,6 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           path: Lucifen
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -30,8 +45,75 @@ jobs:
           token: ${{ secrets.COREKIT_READ_TOKEN || github.token }}
           path: CoreKit
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Set exact product version and package paths
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = "0.1.0-ci.$env:GITHUB_RUN_NUMBER"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $version = $env:REQUESTED_VERSION }
+          $n = '(?:0|[1-9][0-9]*)'
+          $pre = "(?:$n|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+          if (-not $version -or $version.Length -gt 64 -or $version -ceq '0.0.0-local' -or
+              $version -cnotmatch "\A$n\.$n\.$n(?:-$pre(?:\.$pre)*)?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?\z") {
+            throw 'Expected exact product SemVer.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP "lucifen-$env:TARGET-$env:GITHUB_RUN_ATTEMPT"
+          $build = Join-Path $root 'build'
+          New-Item -ItemType Directory -Path $build | Out-Null
+          "SHINKI_EMU_PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
+          "CORE_BUILD_INPUT=$build" >> $env:GITHUB_ENV
+          "CORE_ARTIFACT=$(Join-Path $root 'artifact')" >> $env:GITHUB_ENV
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Expose the selected MSVC redistributables to the closure resolver
+        run: |
+          if (-not $env:VCToolsRedistDir -or
+              -not (Test-Path -LiteralPath (Join-Path $env:VCToolsRedistDir 'x64') -PathType Container)) {
+            throw 'The x64 MSVC developer environment did not provide a redistributable directory.'
+          }
+          "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
       - run: cargo build --locked --workspace --target $env:TARGET
       - run: cargo test --locked --workspace --target $env:TARGET
+      - name: Build the exact release cdylib and record Cargo outputs
+        run: |
+          cargo build --locked --release --lib --package $env:CORE_LIBRARY_PACKAGE --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/cargo.jsonl"
+      - name: Install the pinned Rust license collector
+        run: cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
+      - name: Resolve the target runtime and license closure
+        run: >
+          cargo run --manifest-path ../CoreKit/Cargo.toml --locked -p shinki-emu-core-closure
+          --target host-tuple --target-dir "$env:RUNNER_TEMP/shinki-core-closure" --
+          --source . --corekit ../CoreKit --producer $env:CORE_PRODUCER
+          --library-package $env:CORE_LIBRARY_PACKAGE --plugin-id $env:CORE_PLUGIN
+          --target $env:TARGET --mode standalone
+          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
+      - name: Stage the reported core and its manifest
+        run: >
+          python -B ../CoreKit/tools/core-ci/stage_core.py
+          --source . --repo $env:CORE_REPO --commit $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT
+          --version $env:SHINKI_EMU_PRODUCT_VERSION --plugin-id $env:CORE_PLUGIN
+          --producer $env:CORE_PRODUCER --library-package $env:CORE_LIBRARY_PACKAGE
+          --target $env:TARGET --mode standalone
+          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
+          --output $env:CORE_ARTIFACT
+      - name: Verify staged bytes and record the archive SHA-256
+        run: |
+          python -B ../CoreKit/tools/core-ci/verify_core_asset.py $env:CORE_ARTIFACT --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipt = Get-Content -Raw -LiteralPath "$env:CORE_ARTIFACT/receipt.json" | ConvertFrom-Json
+          if ($receipt.repo -cne $env:CORE_REPO -or $receipt.commit -cne $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT -or
+              $receipt.version -cne $env:SHINKI_EMU_PRODUCT_VERSION) {
+            throw 'The verified artifact does not match this repository, commit, and product version.'
+          }
+          "Verified $($receipt.archive.name) from $($receipt.commit) (SHA-256: $($receipt.archive.sha256))" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event.repository.private == true || (github.event_name == 'workflow_dispatch' && inputs.upload_reviewed_artifact == true)
+        with:
+          name: standalone-shinki.emu.lucifen-${{ env.TARGET }}-${{ github.run_attempt }}
+          path: ${{ env.CORE_ARTIFACT }}
+          if-no-files-found: error
+          compression-level: 0
