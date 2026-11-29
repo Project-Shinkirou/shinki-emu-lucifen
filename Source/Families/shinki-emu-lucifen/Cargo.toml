@@ -16,6 +16,8 @@ kira.workspace = true
 roukaku-media-core.workspace = true
 roukaku-core.workspace = true
 roukaku-text.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }

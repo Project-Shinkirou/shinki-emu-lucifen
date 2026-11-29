@@ -14,9 +14,10 @@ permissions:
   contents: read
 jobs:
   prepare:
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@f6fa5526c628d0c7e1de507286bd8edeb1621665
+    if: github.repository == 'Project-Shinkirou/shinki-emu-lucifen'
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@ed344e07b3e4a29cbaca168a135050327300060a
     with:
-      corekit-rev: f6fa5526c628d0c7e1de507286bd8edeb1621665
+      corekit-rev: ed344e07b3e4a29cbaca168a135050327300060a
       kind: lucifen
       version: ${{ inputs.version }}
       upload: ${{ inputs.upload }}

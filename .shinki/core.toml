@@ -1,0 +1,9 @@
+repo = "https://github.com/Project-Shinkirou/shinki-emu-lucifen"
+plugin_id = "shinki.emu.lucifen"
+
+[ohos]
+producer = "shinki-emu-lucifen"
+library_package = "shinki-emu-core-shinki-emu-lucifen"
+
+[ohos.targets]
+aarch64-unknown-linux-ohos = { soname = "libshinki_emu_core_lucifen.so", workflow = true }

@@ -4,6 +4,31 @@ Native `shinki.emu.lucifen` core for ShinkiEMU ABI v3. See [the core guide](Sour
 
 The standalone target is Windows x64. OpenHarmony ARM64 is an embedded Manager use case, not a standalone package target.
 
+## Single-resource patch transform
+
+The optional `shinki.emu.patch_transform` extension, version `1`, handles
+`sob.replace-text`. The input is the decoded bytes of one `SOB0` script or
+`SOB2` library member, not an LPK archive. Pass the ASCII operation name and a
+UTF-8 JSON parameters object separately:
+
+```text
+operation: sob.replace-text
+```
+
+```json
+{"image_offset":12,"encoding":"cp932","expected":"あい","replacement":"うえ"}
+```
+
+All four fields are required; extra fields are rejected. `image_offset` is an
+unsigned 32-bit byte offset from the start of the SOB image (the code and data
+area after the headers), and must point into the data after the code.
+`encoding` is `cp932` or `gbk`. `expected` must be nonempty and encode to the
+exact bytes at the offset up to the next NUL. Both strings must be representable
+in the selected encoding, contain no NUL, and occupy the same number of encoded
+bytes. The result is the whole SOB with only those text bytes replaced. The
+operation leaves the terminator, code, relocation table, and other bytes in place
+and requires no game session or filesystem access.
+
 ## Build and test
 
 Check out ShinkiEMU-CoreKit in `../CoreKit`. The fonts are included in this checkout; no Manager source is needed. Run from this directory in an x64 MSVC developer shell:

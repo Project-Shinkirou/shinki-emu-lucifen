@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "Source/Cores/shinki.emu.lucifen",
     "Source/Families/shinki-emu-lucifen",
+    "Source/Families/shinki-emu-lucifen-formats",
 ]
 
 [workspace.package]
@@ -18,9 +19,11 @@ object = { version = "0.40.0", default-features = false, features = ["read"] }
 roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "794891a13f4daae32046871cba5fa4ca3e3b87db" }
 roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "794891a13f4daae32046871cba5fa4ca3e3b87db" }
 roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "794891a13f4daae32046871cba5fa4ca3e3b87db" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 shinki-emu-abi = { path = "../CoreKit/Source/FamilyApi/shinki-emu-abi" }
 shinki-emu-build = { path = "../CoreKit/Source/Tools/shinki-emu-build" }
-shinki-emu-lucifen-formats = { path = "../CoreKit/Source/Families/shinki-emu-lucifen-formats" }
+shinki-emu-lucifen-formats = { path = "Source/Families/shinki-emu-lucifen-formats" }
 shinki-emu-sdk = { path = "../CoreKit/Source/SDK/shinki-emu-sdk", default-features = false }
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting"] }

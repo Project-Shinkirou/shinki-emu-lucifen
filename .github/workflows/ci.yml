@@ -21,7 +21,7 @@ jobs:
     runs-on: windows-2022
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: 58d00070ebe02030de1cde9e3d91abd696201067
+      COREKIT_REF: ed344e07b3e4a29cbaca168a135050327300060a
       TARGET: x86_64-pc-windows-msvc
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen

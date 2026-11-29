@@ -1,12 +1,14 @@
 use crate::{Host, Step, Surface, sound::AudioControl};
+use serde::Deserialize;
 use shinki_emu_abi as abi;
-use shinki_emu_lucifen_formats::FORMAT_ID;
+use shinki_emu_lucifen_formats::{FORMAT_ID, Sob};
 use shinki_emu_sdk::{
     StageCanvas,
     native::{self, NativeFailure, ServiceContext},
     runtime::{ConfigValue, RuntimeEvent},
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     ffi::c_void,
     path::{Path, PathBuf},
@@ -125,6 +127,11 @@ static API: abi::CoreApi = abi::CoreApi {
     cancel: Some(cancel),
     close: Some(close),
     extension: Some(extension),
+};
+
+static PATCH_TRANSFORM: abi::PatchTransformV1 = abi::PatchTransformV1 {
+    header: abi::PatchTransformV1::HEADER,
+    transform: Some(transform),
 };
 
 /// # Safety
@@ -718,13 +725,113 @@ unsafe extern "C" fn close(session: abi::Session, error: *mut abi::Error) -> abi
 }
 
 unsafe extern "C" fn extension(
-    _name: abi::Bytes,
-    _version: u32,
+    name: abi::Bytes,
+    version: u32,
     output: *mut *const c_void,
 ) -> abi::Status {
     if output.is_null() {
         return abi::INVALID_ARGUMENT;
     }
     unsafe { output.write(std::ptr::null()) };
-    abi::UNSUPPORTED
+    let name = match unsafe { name.as_slice(usize::MAX) } {
+        Ok(name) => name,
+        Err(status) => return status,
+    };
+    if name != abi::PATCH_TRANSFORM_EXTENSION || version != abi::PATCH_TRANSFORM_VERSION {
+        return abi::UNSUPPORTED;
+    }
+    unsafe { output.write(std::ptr::from_ref(&PATCH_TRANSFORM).cast()) };
+    abi::OK
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SobTextEncoding {
+    Cp932,
+    Gbk,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SobTextReplacement<'a> {
+    image_offset: u32,
+    encoding: SobTextEncoding,
+    #[serde(borrow)]
+    expected: Cow<'a, str>,
+    #[serde(borrow)]
+    replacement: Cow<'a, str>,
+}
+
+unsafe extern "C" fn transform(
+    operation: abi::Bytes,
+    input: abi::Bytes,
+    parameters: abi::Bytes,
+    context: *mut c_void,
+    write: Option<abi::PatchWrite>,
+    error: *mut abi::Error,
+) -> abi::Status {
+    boundary(error, || {
+        let operation = unsafe { operation.as_slice(abi::MAX_PATCH_OPERATION_BYTES) }
+            .map_err(failure)?;
+        if operation.is_empty() || !operation.is_ascii() {
+            return Err(failure(abi::INVALID_ARGUMENT));
+        }
+        if operation != b"sob.replace-text" {
+            return Err(failure(abi::UNSUPPORTED));
+        }
+        let invalid = |message| {
+            NativeFailure::new(abi::INVALID_ARGUMENT, "SHINKI_EMU_LUCIFEN_SOB_PATCH", message)
+        };
+        let write = write.ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
+        let input = unsafe { input.as_slice(usize::MAX) }.map_err(failure)?;
+        let parameters = unsafe { parameters.as_slice(abi::MAX_PATCH_PARAMETERS_BYTES) }
+            .map_err(failure)?;
+        let request: SobTextReplacement<'_> = serde_json::from_slice(parameters)
+            .map_err(|_| invalid("invalid SOB text replacement parameters"))?;
+        let sob = Sob::parse(input).map_err(|_| invalid("invalid SOB module sections"))?;
+        let image_offset = request.image_offset as usize;
+        let tail = sob
+            .code_and_data
+            .get(image_offset..)
+            .filter(|_| image_offset >= sob.code.len())
+            .ok_or_else(|| invalid("SOB text offset is outside the image data section"))?;
+        let encoding = match request.encoding {
+            SobTextEncoding::Cp932 => encoding_rs::SHIFT_JIS,
+            SobTextEncoding::Gbk => encoding_rs::GBK,
+        };
+        if request.expected.is_empty()
+            || request.expected.contains('\0')
+            || request.replacement.contains('\0')
+        {
+            return Err(invalid("SOB text must be nonempty and cannot contain NUL"));
+        }
+        let (expected, _, expected_errors) = encoding.encode(&request.expected);
+        let (replacement, _, replacement_errors) = encoding.encode(&request.replacement);
+        if expected_errors || replacement_errors || expected.len() != replacement.len() {
+            return Err(invalid(
+                "SOB replacement must be representable and preserve the encoded byte length",
+            ));
+        }
+        if !tail
+            .strip_prefix(expected.as_ref())
+            .is_some_and(|rest| rest.first() == Some(&0))
+        {
+            return Err(invalid("SOB text does not match the expected NUL-terminated bytes"));
+        }
+
+        // `tail` is borrowed from the original input. Keep the header, relocation
+        // table, code, terminator, and all remaining bytes in their original positions.
+        let start = tail.as_ptr().addr() - input.as_ptr().addr();
+        for chunk in [&input[..start], replacement.as_ref(), &input[start + expected.len()..]] {
+            let status = unsafe { write(context, abi::Bytes::new(chunk)) };
+            if status != abi::OK {
+                return Err(NativeFailure::new(
+                    status,
+                    "SHINKI_EMU_LUCIFEN_PATCH_SINK",
+                    "Lucifen patch output was rejected",
+                ));
+            }
+        }
+        Ok(())
+    })
 }

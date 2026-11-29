@@ -2996,6 +2996,8 @@ dependencies = [
  "roukaku-core",
  "roukaku-media-core",
  "roukaku-text",
+ "serde",
+ "serde_json",
  "shinki-emu-abi",
  "shinki-emu-build",
  "shinki-emu-lucifen-formats",
