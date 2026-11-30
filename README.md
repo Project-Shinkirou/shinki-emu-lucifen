@@ -42,9 +42,15 @@ Use the exact CoreKit commit recorded in [CI](.github/workflows/ci.yml). If Core
 
 ## CI packages
 
-The Windows x64 job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output and the selected MSVC redistributable directory, stages the ZIP, `core.json`, and `receipt.json` outside the checkout, and verifies the package before upload. The ABI descriptor and package use `0.1.0-ci.<run-number>` for push and pull-request builds or the exact `version` supplied to `workflow_dispatch`. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The job summary records the verified archive SHA-256.
+The Windows x64 job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output and the selected MSVC redistributable directory, stages the ZIP, `core.json`, and `receipt.json` outside the checkout, and verifies the package before upload. The ABI descriptor and package use `0.1.0-ci.<run-number>` for branch pushes and pull requests, the exact `version` supplied to `workflow_dispatch`, or the SemVer in the release tag. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The job summary records the verified archive SHA-256.
 
-Private runs upload the verified CI artifact. Public runs upload only on manual dispatch with `upload_reviewed_artifact` enabled after license review. This workflow creates no releases. Linux, macOS, Android, and iOS have no hosted build or package rows here.
+Outside release runs, private CI uploads the verified artifact. Public CI uploads it on manual dispatch with `upload_reviewed_artifact` enabled after license review.
+
+### Publish a standalone release
+
+1. Review redistribution and publish the required ShinkiEMU Manager release first. Have the matching source manifest available from [ShinkiEMU-Sources](https://github.com/Project-Shinkirou/ShinkiEMU-Sources/releases) at `releases/download/<tag>/manifest.json`.
+2. On a reviewed commit already on this repository's `main`, create and push a new `core-shinki-emu-lucifen-v<SemVer>` tag, for example `core-shinki-emu-lucifen-v1.2.3`. Reserve creation, updates, and deletion of these tags for release maintainers in the repository ruleset.
+3. CI publishes only the verified Windows x64 standalone ZIP after the native job succeeds. OpenHarmony is separate. If the build needs a retry, rerun all jobs for that tag run.
 
 ## Local OpenHarmony integration
 

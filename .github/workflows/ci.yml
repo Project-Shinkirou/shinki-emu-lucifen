@@ -1,6 +1,8 @@
 name: Lucifen native CI
 on:
   push:
+    branches: ['**']
+    tags: ['core-shinki-emu-lucifen-v[0-9]+.[0-9]+.[0-9]+*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -16,7 +18,46 @@ permissions:
   contents: read
 
 jobs:
+  release-inputs:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the owner release tag and main ancestry
+        id: tag
+        shell: bash
+        env:
+          LC_ALL: C
+        run: |
+          prefix=core-shinki-emu-lucifen-v
+          version=${GITHUB_REF_NAME#"$prefix"}
+          num='(0|[1-9][0-9]*)'
+          pre="($num|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+          build='[A-Za-z0-9-]+'
+          if [[ "$GITHUB_REPOSITORY" != Project-Shinkirou/shinki-emu-lucifen ||
+                "$GITHUB_REF_NAME" != "$prefix$version" ||
+                ! "$version" =~ ^$num\.$num\.$num(-$pre(\.$pre)*)?(\+$build(\.$build)*)?$ ||
+                ${#version} -gt 64 || "$version" == 0.0.0-local ]]; then
+            echo "::error::Expected the owner core release tag $prefix<SemVer>."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::The tagged commit must be reachable from main."
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
   native:
+    needs: release-inputs
+    if: >-
+      !cancelled() && (needs.release-inputs.result == 'success' ||
+        (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
     name: x86_64-pc-windows-msvc
     runs-on: windows-2022
     env:
@@ -51,9 +92,11 @@ jobs:
       - name: Set exact product version and package paths
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ needs.release-inputs.outputs.version }}
         run: |
           $version = "0.1.0-ci.$env:GITHUB_RUN_NUMBER"
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $version = $env:REQUESTED_VERSION }
+          if ($env:RELEASE_VERSION) { $version = $env:RELEASE_VERSION }
+          elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $version = $env:REQUESTED_VERSION }
           $n = '(?:0|[1-9][0-9]*)'
           $pre = "(?:$n|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
           if (-not $version -or $version.Length -gt 64 -or $version -ceq '0.0.0-local' -or
@@ -111,9 +154,24 @@ jobs:
           }
           "Verified $($receipt.archive.name) from $($receipt.commit) (SHA-256: $($receipt.archive.sha256))" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event.repository.private == true || (github.event_name == 'workflow_dispatch' && inputs.upload_reviewed_artifact == true)
+        if: >-
+          needs.release-inputs.outputs.version != '' || github.event.repository.private == true ||
+          (github.event_name == 'workflow_dispatch' && inputs.upload_reviewed_artifact == true)
         with:
           name: standalone-shinki.emu.lucifen-${{ env.TARGET }}-${{ github.run_attempt }}
           path: ${{ env.CORE_ARTIFACT }}
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: [release-inputs, native]
+    if: github.repository_owner == 'Project-Shinkirou' && needs.release-inputs.outputs.version != ''
+    permissions:
+      contents: write
+      actions: read
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@fbdd0aeb124eb1e5fa8c5f07929fe77464a35961
+    with:
+      corekit-rev: fbdd0aeb124eb1e5fa8c5f07929fe77464a35961
+      plugin-id: shinki.emu.lucifen
+      targets: '["x86_64-pc-windows-msvc"]'
+      artifact-pattern: ${{ format('standalone-shinki.emu.lucifen-*-{0}', github.run_attempt) }}
