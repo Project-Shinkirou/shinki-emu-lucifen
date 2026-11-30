@@ -49,7 +49,7 @@ Outside release runs, private CI uploads the verified artifact. Public CI upload
 ### Publish a standalone release
 
 1. Review redistribution and publish the required ShinkiEMU Manager release first.
-2. On a reviewed commit already on this repository's `main`, create and push a new `core-shinki-emu-lucifen-v<SemVer>` tag, for example `core-shinki-emu-lucifen-v1.2.3`. Reserve creation, updates, and deletion of these tags for release maintainers in the repository ruleset.
+2. Tag a reviewed commit already on this repository's `main`. Use the exact product SemVer as the tag, for example `0.1.0-beta.1`, with no prefix. Reserve creation, updates, and deletion of these tags for release maintainers in the repository ruleset.
 3. CI publishes only the verified Windows x64 standalone ZIP after the native job succeeds. OpenHarmony is separate. If the build needs a retry, rerun all jobs for that tag run.
 
 ## Local OpenHarmony integration
