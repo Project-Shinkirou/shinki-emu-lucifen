@@ -149,9 +149,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@25fd3325c0e7cc9dfc22ae552e3af7346c6f253e
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@250aae94b341f9559f2aaf9d04ace31b958d73c5
     with:
-      corekit-rev: 25fd3325c0e7cc9dfc22ae552e3af7346c6f253e
+      corekit-rev: 250aae94b341f9559f2aaf9d04ace31b958d73c5
       plugin-id: shinki.emu.lucifen
       targets: '["x86_64-pc-windows-msvc"]'
       artifact-pattern: ${{ format('standalone-shinki.emu.lucifen-*-{0}', github.run_attempt) }}
