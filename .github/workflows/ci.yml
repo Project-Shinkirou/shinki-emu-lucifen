@@ -119,10 +119,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config nasm libasound2-dev zip unzip
-      - uses: ilammy/setup-nasm@v1
+      - name: Install macOS build dependencies
         if: runner.os == 'macOS'
-        with:
-          version: '3.02'
+        shell: bash
+        run: brew install nasm
       - name: Set the macOS deployment target
         if: runner.os == 'macOS'
         run: '"MACOSX_DEPLOYMENT_TARGET=13.0" >> $env:GITHUB_ENV'
