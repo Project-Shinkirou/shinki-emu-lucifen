@@ -4,6 +4,21 @@ Native `shinki.emu.lucifen` core for ShinkiEMU ABI v3. See [the core guide](Sour
 
 The standalone target is Windows x64. OpenHarmony ARM64 is an embedded Manager use case, not a standalone package target.
 
+## Screenshots
+
+Captured directly with `shinki-emu-headless run` (`shinki.emu.lucifen` 0.1.0-beta.2, 800×600) using user-supplied game data (*Oretachi ni Tsubasa wa Nai*).
+
+<table>
+  <tr>
+    <td><img src="docs/assets/screenshots/title.webp" alt="Shinki Lucifen headless capture — Oretachi ni Tsubasa wa Nai title screen"></td>
+    <td><img src="docs/assets/screenshots/gameplay.webp" alt="Shinki Lucifen headless capture — Oretachi ni Tsubasa wa Nai opening narration"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Title screen &amp; menu overlay</sub></td>
+    <td align="center"><sub>In-game opening narration &amp; text compositing</sub></td>
+  </tr>
+</table>
+
 ## Single-resource patch transform
 
 The optional `shinki.emu.patch_transform` extension, version `1`, handles
