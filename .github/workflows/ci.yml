@@ -48,12 +48,24 @@ jobs:
     if: >-
       !cancelled() && (needs.release-inputs.result == 'success' ||
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
-    name: x86_64-pc-windows-msvc
-    runs-on: windows-2022
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
       COREKIT_REF: ed344e07b3e4a29cbaca168a135050327300060a
-      TARGET: x86_64-pc-windows-msvc
+      TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
       CORE_PRODUCER: shinki-emu-lucifen
@@ -90,15 +102,31 @@ jobs:
           "CORE_BUILD_INPUT=$build" >> $env:GITHUB_ENV
           "CORE_ARTIFACT=$(Join-Path $root 'artifact')" >> $env:GITHUB_ENV
       - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
         with:
           arch: x64
       - name: Expose the selected MSVC redistributables to the closure resolver
+        if: runner.os == 'Windows'
         run: |
           if (-not $env:VCToolsRedistDir -or
               -not (Test-Path -LiteralPath (Join-Path $env:VCToolsRedistDir 'x64') -PathType Container)) {
             throw 'The x64 MSVC developer environment did not provide a redistributable directory.'
           }
           "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config nasm libasound2-dev zip unzip
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        run: brew install nasm
+      - name: Set the macOS deployment target
+        if: runner.os == 'macOS'
+        run: '"MACOSX_DEPLOYMENT_TARGET=13.0" >> $env:GITHUB_ENV'
+      - run: rustup target add $env:TARGET
       - run: cargo build --locked --workspace --target $env:TARGET
       - run: cargo test --locked --workspace --target $env:TARGET
       - name: Build the exact release cdylib and record Cargo outputs
@@ -153,5 +181,5 @@ jobs:
     with:
       corekit-rev: 250aae94b341f9559f2aaf9d04ace31b958d73c5
       plugin-id: shinki.emu.lucifen
-      targets: '["x86_64-pc-windows-msvc"]'
+      targets: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin"]'
       artifact-pattern: ${{ format('standalone-shinki.emu.lucifen-*-{0}', github.run_attempt) }}
