@@ -15,7 +15,7 @@ This standalone core uses FFmpeg 7.1.2 under LGPL-2.1-or-later. The copyright an
    shinki-emu-ffmpeg = { path = "../ShinkiEMU/Source/Native/shinki-emu-ffmpeg" }
    ```
 
-4. From `Core`, run `cargo metadata --format-version 1` once to replace the one Git package with your local FFmpeg provider. Then rebuild using the same target (`TARGET` below):
+4. In `ShinkiEMU/Source/Tools/shinki-emu-build/Cargo.toml`, change the package version from `0.1.0` to `0.1.0+ffmpeg-relink`. This keeps Cargo from conflating this local build helper with the sibling CoreKit package of the same name and version. From `Core`, run `cargo metadata --format-version 1 --filter-platform TARGET` once to resolve the local provider, then rebuild using the same target:
 
    ```sh
    # macOS only (Bash)

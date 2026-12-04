@@ -255,7 +255,7 @@ jobs:
           tar -xf "$env:CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C $env:CORE_BUILD_INPUT ShinkiEMU/Tools/krkr-query-probe.c
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $probe = Join-Path $env:CORE_BUILD_INPUT 'query-probe.exe'
-          cl /nologo /I../CoreKit/Source/FamilyApi/shinki-emu-abi/include "/Fo$env:CORE_BUILD_INPUT/query-probe.obj" "/Fe$probe" "$env:CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c"
+          cl.exe /nologo /I../CoreKit/Source/FamilyApi/shinki-emu-abi/include "/Fo$env:CORE_BUILD_INPUT/query-probe.obj" "/Fe$probe" "$env:CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $probe (Join-Path $staged 'shinki_emu_lucifen.dll')
       - name: Load the packaged macOS ABI in a clean process
@@ -266,6 +266,10 @@ jobs:
           xcrun clang -I ../CoreKit/Source/FamilyApi/shinki-emu-abi/include \
             "$CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c" -o "$CORE_BUILD_INPUT/query-probe"
           "$CORE_BUILD_INPUT/query-probe" "$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
+      - name: Relink against a modified FFmpeg using the staged source
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash .github/scripts/check_static_ffmpeg_relink.sh "$CORE_ARTIFACT"/*.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: >-
           needs.release-inputs.outputs.version != '' || github.event.repository.private == true ||
