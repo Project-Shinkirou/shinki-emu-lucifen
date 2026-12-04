@@ -48,10 +48,11 @@ def git(path, *args):
     return run("git", "-C", str(path), *args)
 
 
-def archive_git(repo, tree, output, prefix):
+def archive_git(repo, tree, output, prefix, *, skip_lfs=False):
+    env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1") if skip_lfs else None
     with output.open("xb") as stream:
         subprocess.run(["git", "-C", str(repo), "archive", "--format=tar.gz",
-                        f"--prefix={prefix}/", tree], stdout=stream, check=True)
+                        f"--prefix={prefix}/", tree], stdout=stream, check=True, env=env)
 
 
 def read_ffmpeg_report(messages, provider_repo, provider_commit, installed):
@@ -176,7 +177,10 @@ def collect(args):
     archive_git(vcpkg, FFMPEG_PORT, output / "vcpkg-ffmpeg-port.tar.gz", "ffmpeg")
     (output / "VCPKG-LICENSE.txt").write_text(git(vcpkg, "show", "HEAD:LICENSE.txt") + "\n", encoding="utf-8")
     archive_git(args.source, args.source_commit, output / "core-source.tar.gz", "Core")
-    archive_git(provider, args.provider_commit, output / "ffmpeg-provider-source.tar.gz", "ShinkiEMU")
+    # The historical provider's own fonts and media fixtures are not Lucifen
+    # build inputs. Keep their Git LFS pointers rather than fetching assets.
+    archive_git(provider, args.provider_commit, output / "ffmpeg-provider-source.tar.gz",
+                "ShinkiEMU", skip_lfs=True)
     archive_git(corekit, args.corekit_commit, output / "corekit-source.tar.gz", "CoreKit")
     shutil.copyfile(args.instructions, output / "SOURCE.md")
     toolchain = {"rustc": run("rustc", "-Vv"),

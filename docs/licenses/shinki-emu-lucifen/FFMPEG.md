@@ -4,6 +4,8 @@ This standalone core uses FFmpeg 7.1.2 under LGPL-2.1-or-later. The copyright an
 
 `build.json` records the vcpkg registry and port tree, target triplet, actual release configuration, toolchain and native library hashes. This directory contains the verified FFmpeg upstream archive, vcpkg FFmpeg port and patches, Lucifen sources (`core-source.tar.gz`), the FFmpeg provider and triplets from the locked ShinkiEMU revision (`ffmpeg-provider-source.tar.gz`), and the sibling CoreKit checkout (`corekit-source.tar.gz`). The other pinned Rust sources are listed in `../pinned-sources.txt`; Cargo resolves them from the core's lockfile. No game files are needed to rebuild.
 
+Historical ShinkiEMU fonts and media fixtures are kept as Git LFS pointers in the provider archive. Lucifen uses the fonts from `Core/Assets/Fonts`; those provider assets are not used to rebuild it.
+
 ## Rebuild with a modified FFmpeg
 
 1. Extract the core, provider and CoreKit source archives into one scratch directory. Their top-level directories are `Core`, `ShinkiEMU`, and `CoreKit`. Extract `vcpkg-ffmpeg-port.tar.gz` into an `overlay` subdirectory, so it contains `overlay/ffmpeg/portfile.cmake`. Modify FFmpeg by adding your patch to that directory and to the portfile's `PATCHES` list. Keep the FFmpeg ABI, enabled features and architecture compatible with the original build.
