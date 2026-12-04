@@ -161,6 +161,23 @@ static PATCH_TRANSFORM: abi::PatchTransformV1 = abi::PatchTransformV1 {
     transform: Some(transform),
 };
 
+#[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
+static ANDROID_CONTEXT: abi::AndroidContextV1 = abi::AndroidContextV1 {
+    header: abi::Header::of::<abi::AndroidContextV1>(),
+    initialize: Some(initialize_android_context),
+};
+
+#[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
+unsafe extern "C" fn initialize_android_context(
+    java_vm: *mut c_void,
+    application: *mut c_void,
+    error: *mut abi::Error,
+) -> abi::Status {
+    boundary(error, || unsafe {
+        shinki_emu_sdk::android_audio::bind_context(java_vm, application)
+    })
+}
+
 /// # Safety
 /// The output must be null or writable for one pointer.
 pub unsafe extern "C" fn lucifen_query(
@@ -412,6 +429,10 @@ unsafe extern "C" fn open(
         }
         if !matches!(encoding.as_deref(), None | Some("cp932" | "gbk")) {
             return Err(failure(abi::INVALID_ARGUMENT));
+        }
+        #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
+        if !null_audio {
+            shinki_emu_sdk::android_audio::require_context()?;
         }
         let audio = AudioControl::default();
         #[cfg(not(target_env = "ohos"))]
@@ -775,6 +796,11 @@ unsafe extern "C" fn extension(
         Ok(name) => name,
         Err(status) => return status,
     };
+    #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
+    if name == abi::ANDROID_CONTEXT_EXTENSION && version == abi::ANDROID_CONTEXT_VERSION {
+        unsafe { output.write(std::ptr::from_ref(&ANDROID_CONTEXT).cast()) };
+        return abi::OK;
+    }
     if name != abi::PATCH_TRANSFORM_EXTENSION || version != abi::PATCH_TRANSFORM_VERSION {
         return abi::UNSUPPORTED;
     }
@@ -873,3 +899,6 @@ unsafe extern "C" fn transform(
         Ok(())
     })
 }
+
+#[cfg(all(test, not(target_env = "ohos")))]
+mod tests;

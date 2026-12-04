@@ -51,18 +51,20 @@ jobs:
     name: ${{ matrix.target }}
     runs-on: >-
       ${{ case(matrix.target == 'aarch64-apple-darwin', 'macos-15',
-        matrix.target == 'x86_64-apple-darwin', 'macos-15-intel', 'windows-2022') }}
+        matrix.target == 'x86_64-apple-darwin', 'macos-15-intel',
+        endsWith(matrix.target, '-linux-android'), 'ubuntu-24.04', 'windows-2022') }}
     strategy:
       fail-fast: false
       matrix:
-        # Keep tag pushes and publish.targets Windows-only until both Mac rows pass native acceptance.
+        # Publish Windows only until the additional rows pass release acceptance.
         target: >-
           ${{ fromJSON(case(github.event_name == 'push' && github.ref_type == 'tag',
             '["x86_64-pc-windows-msvc"]',
-            '["x86_64-pc-windows-msvc","aarch64-apple-darwin","x86_64-apple-darwin"]')) }}
+            '["x86_64-pc-windows-msvc","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android"]')) }}
     env:
       CARGO_INCREMENTAL: '0'
       COREKIT_REF: ed344e07b3e4a29cbaca168a135050327300060a
+      FFMPEG_PROVIDER_REF: 13db5b7b17620d52ae85427fbc5a20f45bc65213
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
@@ -123,10 +125,52 @@ jobs:
             brew install nasm
           fi
           printf 'MACOSX_DEPLOYMENT_TARGET=13.0\n' >> "$GITHUB_ENV"
-      - run: cargo build --locked --workspace --target $env:TARGET
-      - run: cargo test --locked --workspace --target $env:TARGET
+      - name: Set up Android cross-build tools
+        if: endsWith(matrix.target, '-linux-android')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config nasm yasm autoconf automake libtool autoconf-archive libclang-dev
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # sdkmanager may close stdin before yes exits.
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          set -o pipefail
+          ndk_version=30.0.16248370
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 "ndk;$ndk_version"
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk_version" >> "$GITHUB_ENV"
+          rustup target add "$TARGET"
+          cargo install cargo-ndk --locked --version 4.1.2
+      - name: Build the native workspace
+        if: runner.os != 'Linux'
+        run: cargo build --locked --workspace --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/debug.jsonl"
+      - name: Expose the selected FFmpeg runtime to Windows tests
+        if: runner.os == 'Windows'
+        run: |
+          $id = "git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=$($env:FFMPEG_PROVIDER_REF)#shinki-emu-ffmpeg@0.1.0"
+          $reports = @(Get-Content -LiteralPath "$env:CORE_BUILD_INPUT/debug.jsonl" | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -ceq $id })
+          if ($reports.Count -ne 1) { throw "Expected one FFmpeg build report, found $($reports.Count)" }
+          $native = Get-Content -Raw -LiteralPath (Join-Path $reports[0].out_dir 'native-inputs.json') | ConvertFrom-Json
+          $runtime = @($native.runtime | ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique)
+          if (-not $runtime.Count) { throw 'The FFmpeg build report did not list runtime libraries.' }
+          $runtime >> $env:GITHUB_PATH
+      - if: runner.os != 'Linux'
+        run: cargo test --locked --workspace --target $env:TARGET
+      - name: Link Android tests without running them
+        if: endsWith(matrix.target, '-linux-android')
+        run: cargo ndk --target $env:TARGET --platform 28 test --locked --workspace --no-run
       - name: Build the exact release cdylib and record Cargo outputs
         run: |
+          if ($env:TARGET.EndsWith('-linux-android')) {
+            # Keep Cargo's JSON stream by invoking Cargo with cargo-ndk's environment.
+            $ndk = cargo ndk-env --target $env:TARGET --platform 28 --json | ConvertFrom-Json -AsHashtable
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($entry in $ndk.GetEnumerator()) {
+              [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+            }
+            $env:_CARGO_NDK_LINK_CLANG = $ndk.CLANG_PATH
+            $env:_CARGO_NDK_LINK_TARGET = "--target=$($env:TARGET)28"
+          }
           cargo build --locked --release --lib --package $env:CORE_LIBRARY_PACKAGE --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/cargo.jsonl"
       - name: Install the pinned Rust license collector
         run: cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
@@ -138,10 +182,17 @@ jobs:
           --library-package $env:CORE_LIBRARY_PACKAGE --plugin-id $env:CORE_PLUGIN
           --target $env:TARGET --mode standalone
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
+      - name: Attach matching FFmpeg source and relink materials
+        run: >
+          python -B .github/scripts/ffmpeg_source.py --source . --target $env:TARGET
+          --source-repo $env:CORE_REPO --source-commit $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT
+          --provider-repo https://github.com/Project-Shinkirou/ShinkiEMU --provider-commit $env:FFMPEG_PROVIDER_REF
+          --corekit-commit $env:COREKIT_REF --instructions docs/licenses/shinki-emu-lucifen/FFMPEG.md
+          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
       - name: Require a self-contained macOS runtime closure
         if: runner.os == 'macOS'
         run: |
-          # CoreKit's macOS triplets link FFmpeg statically. Do not stage an accidental host dylib.
+          # The pinned FFmpeg provider uses static macOS archives.
           $closure = Get-Content -Raw -LiteralPath "$env:CORE_BUILD_INPUT/closure.json" | ConvertFrom-Json
           if ($closure.runtime.Count -ne 0) {
             throw "Unexpected macOS runtime dylibs: $($closure.runtime.dest -join ', ')"
@@ -155,6 +206,35 @@ jobs:
           --target $env:TARGET --mode standalone
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
           --output $env:CORE_ARTIFACT
+      - name: Check the staged macOS dylib and its 13.0 floor
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python -B -m zipfile -e "$CORE_ARTIFACT"/*.zip "$CORE_BUILD_INPUT/staged"
+          dylib="$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
+          codesign --verify --strict "$dylib"
+          test "$(otool -D "$dylib" | tail -n 1)" = '@rpath/libshinki_emu_lucifen.dylib'
+          xcrun vtool -show-build "$dylib" | awk '$1 == "minos" {print $2}' | grep -x '13.0'
+          xcrun nm -gUj "$dylib" | grep -x '_shinki_emu_query'
+          imports=$(xcrun nm -m -u "$dylib")
+          if grep -E '_(AudioHardware(Create|Destroy)ProcessTap|OBJC_CLASS_\$_CATapDescription)' <<< "$imports" | grep -v 'weak'; then
+            echo 'Lucifen imports macOS 14.2 process-tap symbols strongly on a macOS 13.0 build.' >&2
+            exit 1
+          fi
+      - name: Check the staged Android ELF
+        if: endsWith(matrix.target, '-linux-android')
+        shell: bash
+        run: |
+          python -B -m zipfile -e "$CORE_ARTIFACT"/*.zip "$CORE_BUILD_INPUT/staged"
+          so="$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.so"
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$readelf" -lW "$so" | python -c 'import sys; load = [int(line.split()[-1], 16) for line in sys.stdin if line.lstrip().startswith("LOAD ")]; sys.exit(0 if load and min(load) >= 0x4000 else "Android core LOAD alignment must be at least 16 KiB")'
+          "$readelf" --dyn-syms -W "$so" | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" && $8 == "shinki_emu_query" { found = 1 } END { exit !found }'
+          dynamic=$("$readelf" -dW "$so")
+          if grep -E '\(NEEDED\).*\[lib(av(codec|device|filter|format|util)|sw(resample|scale))\.so' <<< "$dynamic"; then
+            echo 'Android core must link FFmpeg statically.' >&2
+            exit 1
+          fi
       - name: Verify staged bytes and record the archive SHA-256
         run: |
           python -B ../CoreKit/tools/core-ci/verify_core_asset.py $env:CORE_ARTIFACT --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone

@@ -566,8 +566,7 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
+source = "git+https://github.com/Project-Shinkirou/cpal?rev=39fe63fccf3a60ccd1e752006e3fea1d28e52fe9#39fe63fccf3a60ccd1e752006e3fea1d28e52fe9"
 dependencies = [
  "alsa",
  "block2",
@@ -576,6 +575,7 @@ dependencies = [
  "jni",
  "js-sys",
  "libc",
+ "libloading 0.8.9",
  "mach2",
  "ndk",
  "ndk-context",

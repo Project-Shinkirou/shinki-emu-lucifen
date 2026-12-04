@@ -29,5 +29,7 @@ tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting"] }
 
 [patch.crates-io]
+# Resolve process-tap APIs only when loopback is requested, preserving macOS 13.
+cpal = { git = "https://github.com/Project-Shinkirou/cpal", rev = "39fe63fccf3a60ccd1e752006e3fea1d28e52fe9" }
 ffmpeg-sys-next = { git = "https://github.com/Project-Shinkirou/rust-ffmpeg-sys", rev = "4d990f745d3605142240cb897063af12e20f7c2d" }
 kira = { git = "https://github.com/Project-Shinkirou/kira.git", rev = "d3b2c85160361adcd7c899bfd91c09b31cf7979c" }
