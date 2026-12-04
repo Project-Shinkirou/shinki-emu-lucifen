@@ -22,6 +22,7 @@ FFMPEG_SHA512 = (
 FFMPEG_PORT = "59518ca90a049b55ae15820a6ccfb5165af2e359"
 TRIPLETS = {
     "x86_64-pc-windows-msvc": "x64-windows",
+    "x86_64-unknown-linux-gnu": "x64-linux-dynamic",
     "x86_64-apple-darwin": "x64-osx",
     "aarch64-apple-darwin": "arm64-osx",
     "aarch64-linux-android": "arm64-android-ffmpeg",
@@ -81,7 +82,7 @@ def read_ffmpeg_report(messages, provider_repo, provider_commit, installed):
     prefix = notices[0].parents[2]
     require(prefix.name == installed and notices[0] == prefix / "share/ffmpeg/copyright",
             "FFmpeg installation does not match the expected target triplet")
-    return provider, prefix, notices[0]
+    return provider, prefix, notices[0], {Path(path) for path in report["runtime"]}
 
 
 def ffmpeg_configuration(path, shared):
@@ -116,7 +117,7 @@ def main():
 def collect(args):
     target = args.target
     triplet = TRIPLETS[target]
-    provider, prefix, copyright_file = read_ffmpeg_report(
+    provider, prefix, copyright_file, reported_runtime = read_ffmpeg_report(
         args.cargo_messages, args.provider_repo, args.provider_commit, triplet)
     corekit = args.source.resolve().parent / "CoreKit"
     for checkout, commit in ((args.source, args.source_commit), (provider, args.provider_commit),
@@ -158,13 +159,17 @@ def collect(args):
     require(copyright_file.read_bytes().replace(b"\r\n", b"\n") == license_bytes,
             "installed FFmpeg license differs from the source LGPL-2.1 license")
 
-    shared = target.endswith("-windows-msvc")
+    shared = target.endswith(("-windows-msvc", "-linux-gnu"))
     if shared:
+        windows = target.endswith("-windows-msvc")
+        pattern = r"(?:av|sw)[a-z]+-\d+\.dll" if windows else r"lib(?:av|sw)[a-z]+\.so\.\d+"
         libraries = {entry["dest"]: Path(entry["source"]) for entry in closure["runtime"]
-                     if re.fullmatch(r"(?:av|sw)[a-z]+-\d+\.dll", entry["dest"])}
-        require(all(path.samefile(prefix / "bin" / name) for name, path in libraries.items()),
-                "staged FFmpeg DLLs came from a different installation")
-        avutil = [path for name, path in libraries.items() if name.startswith("avutil-")]
+                     if re.fullmatch(pattern, entry["dest"])}
+        # The provider stages Linux DSOs with $ORIGIN before reporting them.
+        reported = {path.name: path for path in reported_runtime}
+        require(all(name in reported and path.samefile(reported[name]) for name, path in libraries.items()),
+                "staged FFmpeg libraries differ from the Cargo native report")
+        avutil = [path for name, path in libraries.items() if name.startswith(("avutil-", "libavutil.so."))]
     else:
         require(not any(name.startswith(("libav", "libsw")) for name in
                         (entry["dest"] for entry in closure["runtime"])),
@@ -191,6 +196,8 @@ def collect(args):
     elif target.endswith("-apple-darwin"):
         toolchain.update({"Xcode": run("xcodebuild", "-version"), "macOS SDK": run("xcrun", "--show-sdk-version"),
                           "Clang": run("xcrun", "clang", "--version")})
+    elif target.endswith("-linux-gnu"):
+        toolchain["C compiler"] = run("cc", "--version")
     else:
         ndk = Path(os.environ["ANDROID_NDK_HOME"])
         toolchain["NDK"] = (ndk / "source.properties").read_text(encoding="utf-8").strip()

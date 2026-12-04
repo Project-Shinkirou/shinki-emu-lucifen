@@ -2,7 +2,7 @@
 
 Native `shinki.emu.lucifen` core for ShinkiEMU ABI v3. See [the core guide](Source/Cores/shinki.emu.lucifen/README.md) for game setup and use.
 
-The standalone target is Windows x64. OpenHarmony ARM64 is an embedded Manager use case, not a standalone package target.
+The standalone build targets are Windows x64, Linux x64, macOS ARM64 and x64, and Android ARM64 and x64. OpenHarmony ARM64 uses the embedded Manager build.
 
 ## Screenshots
 
@@ -46,18 +46,24 @@ and requires no game session or filesystem access.
 
 ## Build and test
 
-Check out ShinkiEMU-CoreKit in `../CoreKit`. The fonts are included in this checkout; no Manager source is needed. Run from this directory in an x64 MSVC developer shell:
+Check out ShinkiEMU-CoreKit in `../CoreKit`. The fonts are included in this checkout. On Windows, use an x64 MSVC developer shell. On Linux, install the native build dependencies listed in [CI](.github/workflows/ci.yml), including ALSA development headers. On macOS, install the Xcode command-line tools and NASM, and set `MACOSX_DEPLOYMENT_TARGET=13.0` to match CI.
+
+Set `target` to the native Rust target for your machine and run from the repository root.
 
 ```sh
-cargo build --locked --workspace --target x86_64-pc-windows-msvc
-cargo test --locked --workspace --target x86_64-pc-windows-msvc
+target=x86_64-unknown-linux-gnu
+rustup target add "$target"
+cargo build --locked --workspace --target "$target"
+cargo test --locked --workspace --target "$target"
 ```
+
+On Linux, expose the pinned FFmpeg provider's built `lib` directory through `LD_LIBRARY_PATH` before running workspace tests. For Android, set `ANDROID_NDK_HOME` to the CI-pinned NDK and run `cargo ndk --target aarch64-linux-android --platform 28 test --locked --workspace --no-run` (replace the target with `x86_64-linux-android` for x64). CI compiles the Android tests without a device.
 
 Use the exact CoreKit commit recorded in [CI](.github/workflows/ci.yml). If CoreKit is private, set `COREKIT_READ_TOKEN` to a read-only token for it.
 
 ## CI packages
 
-The Windows x64 job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output and the selected MSVC redistributable directory, stages the ZIP, `core.json`, and `receipt.json` outside the checkout, and verifies the package before upload. The ABI descriptor and package use `0.1.0-ci.<run-number>` for branch pushes and pull requests, the exact `version` supplied to `workflow_dispatch`, or the SemVer in the release tag. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The job summary records the verified archive SHA-256.
+Each native job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output, using the selected MSVC redistributable directory on Windows. It stages the ZIP, `core.json`, and `receipt.json` outside the checkout and verifies the package before upload. The ABI descriptor and package use `0.1.0-ci.<run-number>` for branch pushes and pull requests, the exact `version` supplied to `workflow_dispatch`, or the SemVer in the release tag. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The job summary records the verified archive SHA-256.
 
 Outside release runs, private CI uploads the verified artifact. Public CI uploads it on manual dispatch with `upload_reviewed_artifact` enabled after license review.
 
@@ -65,7 +71,7 @@ Outside release runs, private CI uploads the verified artifact. Public CI upload
 
 1. Review redistribution and publish the required ShinkiEMU Manager release first.
 2. Tag a reviewed commit already on this repository's `main`. Use the exact product SemVer as the tag, for example `0.1.0-beta.1`, with no prefix. Reserve creation, updates, and deletion of these tags for release maintainers in the repository ruleset.
-3. CI publishes only the verified Windows x64 standalone ZIP after the native job succeeds. OpenHarmony is separate. If the build needs a retry, rerun all jobs for that tag run.
+3. CI publishes the verified standalone ZIPs once all six target jobs succeed. If the build needs a retry, rerun all jobs for that tag run.
 
 ## Local OpenHarmony integration
 
