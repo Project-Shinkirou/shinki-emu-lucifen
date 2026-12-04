@@ -56,11 +56,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Publish Windows only until the additional rows pass release acceptance.
-        target: >-
-          ${{ fromJSON(case(github.event_name == 'push' && github.ref_type == 'tag',
-            '["x86_64-pc-windows-msvc"]',
-            '["x86_64-pc-windows-msvc","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android"]')) }}
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - aarch64-linux-android
+          - x86_64-linux-android
     env:
       CARGO_INCREMENTAL: '0'
       COREKIT_REF: ed344e07b3e4a29cbaca168a135050327300060a
@@ -290,5 +291,5 @@ jobs:
     with:
       corekit-rev: 250aae94b341f9559f2aaf9d04ace31b958d73c5
       plugin-id: shinki.emu.lucifen
-      targets: '["x86_64-pc-windows-msvc"]'
+      targets: '["x86_64-pc-windows-msvc","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android"]'
       artifact-pattern: ${{ format('standalone-shinki.emu.lucifen-*-{0}', github.run_attempt) }}
