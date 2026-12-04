@@ -245,6 +245,27 @@ jobs:
             throw 'The verified artifact does not match this repository, commit, and product version.'
           }
           "Verified $($receipt.archive.name) from $($receipt.commit) (SHA-256: $($receipt.archive.sha256))" >> $env:GITHUB_STEP_SUMMARY
+      - name: Load the packaged Windows ABI in a clean process
+        if: runner.os == 'Windows'
+        run: |
+          $receipt = Get-Content -Raw -LiteralPath "$env:CORE_ARTIFACT/receipt.json" | ConvertFrom-Json
+          $staged = Join-Path $env:CORE_BUILD_INPUT 'staged'
+          python -B -m zipfile -e (Join-Path $env:CORE_ARTIFACT $receipt.archive.name) $staged
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -xf "$env:CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C $env:CORE_BUILD_INPUT ShinkiEMU/Tools/krkr-query-probe.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $probe = Join-Path $env:CORE_BUILD_INPUT 'query-probe.exe'
+          cl /nologo /I../CoreKit/Source/FamilyApi/shinki-emu-abi/include "/Fo$env:CORE_BUILD_INPUT/query-probe.obj" "/Fe$probe" "$env:CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe (Join-Path $staged 'shinki_emu_lucifen.dll')
+      - name: Load the packaged macOS ABI in a clean process
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          tar -xf "$CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C "$CORE_BUILD_INPUT" ShinkiEMU/Tools/krkr-query-probe.c
+          xcrun clang -I ../CoreKit/Source/FamilyApi/shinki-emu-abi/include \
+            "$CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c" -o "$CORE_BUILD_INPUT/query-probe"
+          "$CORE_BUILD_INPUT/query-probe" "$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: >-
           needs.release-inputs.outputs.version != '' || github.event.repository.private == true ||
