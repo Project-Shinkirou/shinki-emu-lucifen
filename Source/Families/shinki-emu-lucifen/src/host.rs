@@ -5,14 +5,25 @@ use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 use crate::sound::{AudioControl, Channels, Output};
 use crate::text::{Font, Text};
 
+mod dialog;
+mod editor;
+mod lips;
+mod media;
+mod platform;
+mod preferences;
+mod selection;
+
 pub struct Host {
     game: Game,
     graphics: Graphics,
     menu: crate::menu::Menu,
     animations: crate::animation::Animations,
+    lip_headers: BTreeMap<i32, [u8; 12]>,
+    lip_playback: BTreeMap<i32, (i32, u32)>,
     strips: crate::strip::Strips,
     effects: crate::effects::Effects,
     root: std::path::PathBuf,
+    media: media::Media,
     app_build_id: Option<Vec<u8>>,
     archive_key: Option<(u32, u32)>,
     global_save: Option<String>,
@@ -21,17 +32,27 @@ pub struct Host {
     system: crate::app::System,
     timers: crate::timing::Timers,
     options: [i32; 12],
+    user_config: crate::app::UserConfig,
     active_host_option: bool,
+    defer_scene_until: Option<std::time::Instant>,
     low_priority_requests: i32,
     display_mode: i32,
+    display_mode_enabled: bool,
+    system_cursor: u8,
+    window: Option<platform::Window>,
     application_options: crate::app::AppConfig,
     settings_changed: bool,
+    settings_dirty: bool,
     backlog_limit: usize,
     backlog_enabled: bool,
     dialogue_enabled: bool,
     dialogue: crate::dialogue::Dialogue,
     fonts: BTreeMap<i32, Font>,
     font: Option<i32>,
+    selection_colors: [u32; 3],
+    editing_enabled: bool,
+    editor_appearance: [u32; 3],
+    editors: BTreeMap<i32, editor::Editor>,
     input: crate::input::Input,
     text_encoding: &'static encoding_rs::Encoding,
     text: Option<Text>,
@@ -44,6 +65,10 @@ pub struct Host {
     thumbnail_conditions: [Option<crate::Address>; 2],
     thumbnail_surface: Option<i32>,
     audio: Option<Output>,
+    movie: Option<crate::movie::Movie>,
+    movie_open_pending: bool,
+    dialog: Option<dialog::Dialog>,
+    preferences: Option<preferences::Preferences>,
     audio_control: AudioControl,
     channels: Channels,
     voices: Option<crate::voice::Voices>,
@@ -56,7 +81,8 @@ impl Host {
         let data = game.assets_mut().read("script/ll_app.sys", 4096)?;
         let system = crate::app::System::read(root, &data)?;
         let application_options = crate::app::AppConfig::open(&system.save_root)?;
-        let (options, display_mode) = crate::app::read_options(root, &application_options)?;
+        let user_config = crate::app::UserConfig::open(root, &system.save_root)?;
+        let (options, display_mode) = user_config.options(&application_options);
         let voices = match game
             .assets_mut()
             .read("script/voiceinf.dat", 16 * 1024 * 1024)
@@ -70,9 +96,12 @@ impl Host {
             graphics: Graphics::open(system.width, system.height)?,
             menu: crate::menu::Menu::default(),
             animations: crate::animation::Animations::default(),
+            lip_headers: BTreeMap::new(),
+            lip_playback: BTreeMap::new(),
             strips: crate::strip::Strips::default(),
             effects: crate::effects::Effects::default(),
             root: root.to_owned(),
+            media: media::Media::default(),
             app_build_id: None,
             archive_key: None,
             global_save: None,
@@ -81,17 +110,27 @@ impl Host {
             system,
             timers: crate::timing::Timers::default(),
             options,
+            user_config,
             active_host_option: options[1] != 0,
+            defer_scene_until: None,
             low_priority_requests: 0,
             display_mode,
+            display_mode_enabled: true,
+            system_cursor: 0,
+            window: None,
             application_options,
             settings_changed: true,
+            settings_dirty: false,
             backlog_limit: 0,
             backlog_enabled: false,
             dialogue_enabled: true,
             dialogue: crate::dialogue::Dialogue::default(),
             fonts: BTreeMap::new(),
             font: None,
+            selection_colors: [0, 0xffff_ffff, 0x804c_7790],
+            editing_enabled: false,
+            editor_appearance: [255, 0, 0],
+            editors: BTreeMap::new(),
             input: crate::input::Input::default(),
             text_encoding: encoding_rs::SHIFT_JIS,
             text: None,
@@ -104,6 +143,10 @@ impl Host {
             thumbnail_conditions: [None, None],
             thumbnail_surface: None,
             audio: None,
+            movie: None,
+            movie_open_pending: false,
+            dialog: None,
+            preferences: None,
             audio_control: AudioControl::default(),
             channels: Channels::default(),
             voices,
@@ -118,8 +161,23 @@ impl Host {
     }
 
     pub fn advance(&mut self, budget: usize) -> io::Result<Step> {
+        if self.dialog.is_some() {
+            if let Some(result) = self.poll_message()? {
+                if self.preferences.is_some() {
+                    if !self.choose_preference(result)? {
+                        return Ok(Step::Yield);
+                    }
+                    self.game.vm_mut().complete_call(Word::Integer(1))?;
+                    return Ok(Step::BudgetExhausted);
+                }
+                self.game.vm_mut().complete_call(Word::Integer(result))?;
+                return Ok(Step::BudgetExhausted);
+            }
+            return Ok(Step::Yield);
+        }
         let step = self.game.advance(budget)?;
         if matches!(step, Step::Yield | Step::Finished) {
+            self.update_lip_clips(self.timers.now());
             self.graphics
                 .update_transitions(self.timers.now(), &mut self.random);
             self.animations
@@ -128,16 +186,50 @@ impl Host {
                 .tick(self.timers.now(), &mut self.graphics, &mut self.random);
             self.effects
                 .tick(self.timers.now(), &mut self.graphics, &mut self.random);
-            self.graphics.present_display()?;
+            if let Some(movie) = &mut self.movie
+                && let Some(frame) = movie.advance(self.timers.now(), self.audio.is_some())?
+            {
+                self.graphics.show_movie_frame(frame, movie.rect);
+            }
+            self.graphics.set_move_cursor(
+                (self.system_cursor == 5 && self.input.cursor_visible)
+                    .then_some(self.input.pointer),
+            );
+            if self.movie.is_some() || matches!(step, Step::Finished) {
+                self.graphics.present_display()?;
+            } else {
+                self.present_scene()?;
+            }
             self.input.next_tick();
             if let Some(audio) = &mut self.audio {
-                self.channels
-                    .mix(self.timers.now(), audio, &self.audio_control.stop)?;
+                self.channels.mix(
+                    self.timers.now(),
+                    audio,
+                    &self.audio_control.stop,
+                    self.movie.as_mut(),
+                )?;
             }
         }
         let Step::Calling(call) = step else {
             return Ok(step);
         };
+        if call.function == 625 {
+            let Some(result) = self.open_movie(call)? else {
+                return Ok(Step::Yield);
+            };
+            self.game.vm_mut().complete_call(Word::Integer(result))?;
+            return Ok(Step::BudgetExhausted);
+        }
+        if matches!(call.function, 785 | 787 | 788) {
+            let Some(result) = self.start_message(call)? else {
+                return Ok(Step::Yield);
+            };
+            self.game.vm_mut().complete_call(Word::Integer(result))?;
+            return Ok(Step::BudgetExhausted);
+        }
+        if call.function == 24 && self.arg(call, 0)?.integer()? == 0 && self.open_preferences()? {
+            return Ok(Step::Yield);
+        }
         let result = self.call(call).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -155,8 +247,38 @@ impl Host {
         &self.game
     }
 
+    pub(crate) fn save_settings(&mut self) -> io::Result<()> {
+        if self.settings_dirty {
+            self.write_save_file("APP_CFG.DAT", &self.application_options.encode())?;
+            self.settings_dirty = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn configure_audio(&mut self, audio: AudioControl) {
         self.audio_control = audio;
+    }
+
+    pub(crate) fn configure_window(
+        &mut self,
+        services: Arc<shinki_emu_sdk::native::ServiceContext>,
+    ) {
+        if services.window.is_some() {
+            self.window = Some(platform::Window::new(services));
+        }
+    }
+
+    pub(crate) fn configure_media(&mut self, path: Option<std::path::PathBuf>) {
+        self.media.disc = path;
+    }
+
+    pub(crate) fn restore_window_mode(&mut self) {
+        if self.display_mode == 0
+            && let Some(window) = &mut self.window
+            && !window.control(shinki_emu_sdk::runtime::WindowCommand::SetFullscreen(true))
+        {
+            self.display_mode = 1;
+        }
     }
 
     #[cfg(target_env = "ohos")]
@@ -211,9 +333,13 @@ impl Host {
             // Lucifen's environment query reports whether the alpha drawing
             // backend was initialized (selector 21).
             6 if self.arg(call, 0)?.integer()? == 9 => self.display_mode,
+            // The embedded renderer has no selectable native display formats.
+            6 if self.arg(call, 0)?.integer()? == 14 => 0,
             6 if self.arg(call, 0)?.integer()? == 21 => {
                 i32::from(self.graphics.alpha_compositing())
             }
+            // Playback is composited onto the same surface as the game.
+            6 if self.arg(call, 0)?.integer()? == 22 => 0,
             4 => {
                 let option = self.arg(call, 0)?.integer()? as usize;
                 if option < self.options.len() {
@@ -230,14 +356,9 @@ impl Host {
                 0
             }
             5 if self.arg(call, 0)?.integer()? == 12 => {
-                if self.root.join("SETUP.IFG").try_exists()? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Lucifen installer metadata requires native registration",
-                    ));
-                }
-                0
+                i32::from(self.root.join("SETUP.IFG").try_exists()?)
             }
+            5 if self.arg(call, 0)?.integer()? == 13 => i32::from(self.user_config.byte(4, 14)),
             5 => {
                 let option = self.arg(call, 0)?.integer()? as usize;
                 let Some(value) = self.options.get(option) else {
@@ -246,6 +367,7 @@ impl Host {
                 *value
             }
             7 => self.environment_path(call)?,
+            92 | 97 | 98 => self.media_call(call)?,
             8 | 9 => {
                 let group = self.arg(call, 0)?.integer()?;
                 let option = self.arg(call, 1)?.integer()? as u8;
@@ -253,17 +375,24 @@ impl Host {
                     if call.function == 8 {
                         let address = self.arg(call, 2)?.address()?;
                         let font = self.game.vm().text(address)?;
-                        self.application_options.set_font_name(&font);
-                        self.settings_changed = true;
+                        if self.application_options.font_name() != font {
+                            self.application_options.set_font_name(&font);
+                            self.settings_changed = true;
+                            self.settings_dirty = true;
+                        }
                         return Ok(Some(Word::Integer(0)));
                     }
                     let name = self.application_options.font_name();
-                    return Ok(Some(self.game.vm_mut().host_text(name)));
+                    return Ok(Some(self.game.vm_mut().host_text(0, name)));
                 }
                 if call.function == 8 {
                     let value = self.arg(call, 2)?.integer()?;
+                    let previous = self.application_options.get(group, option);
                     if self.application_options.set(group, option, value) {
-                        self.settings_changed = true;
+                        if self.application_options.get(group, option) != previous {
+                            self.settings_changed = true;
+                            self.settings_dirty = true;
+                        }
                         0
                     } else {
                         1
@@ -279,6 +408,35 @@ impl Host {
                 self.voices
                     .as_mut()
                     .map_or(-1, |voices| voices.set_group(index, setting, value))
+            }
+            11 => {
+                let index = self.arg(call, 0)?.integer()? as usize;
+                let selector = self.arg(call, 1)?.integer()?;
+                let Some(voices) = &self.voices else {
+                    return Ok(Some(Word::Integer(0)));
+                };
+                match voices.group(index) {
+                    None => voices.group_count() as i32,
+                    Some(group) => match selector {
+                        0 => group.gain,
+                        1 => i32::from(group.enabled),
+                        2 => i32::from(group.option),
+                        3..=6 => {
+                            let word = voices.group_label(index, selector).map_or(
+                                Word::Integer(0),
+                                |label| {
+                                    let slot = 1
+                                        + crate::text::FAMILIES.len()
+                                        + 4 * index
+                                        + (selector - 3) as usize;
+                                    self.game.vm_mut().host_text(slot, label)
+                                },
+                            );
+                            return Ok(Some(word));
+                        }
+                        _ => 0,
+                    },
+                }
             }
             12 => {
                 let changed = self.settings_changed;
@@ -312,6 +470,7 @@ impl Host {
                         .into_owned();
                     if let Some(font) = font.and_then(|id| self.fonts.get_mut(&id)) {
                         font.family = name;
+                        font.antialias = self.application_options.get(2, 1).unwrap_or(1) != 0;
                         font.bold = self.application_options.get(2, 4).unwrap_or_default() != 0;
                         font.effect = (
                             self.application_options.get(2, 3).unwrap_or_default() as u8,
@@ -331,6 +490,22 @@ impl Host {
                     self.settings_changed = false;
                 }
                 i32::from(changed)
+            }
+            13 => {
+                let mode = self.arg(call, 0)?.integer()?;
+                if !self.display_mode_enabled {
+                    1
+                } else {
+                    self.set_fullscreen(mode != 3)?
+                }
+            }
+            3 => {
+                let selector = self.arg(call, 0)?.integer()?;
+                let flags = self.arg(call, 1)?.integer()? as u8;
+                if selector == 0 {
+                    self.display_mode_enabled = flags != 0;
+                }
+                0
             }
             19 => {
                 let nested = self.low_priority_requests != 0;
@@ -353,6 +528,8 @@ impl Host {
                 if command == 3 {
                     self.game.vm_mut().finish();
                     1
+                } else if command == 4 && self.display_mode_enabled {
+                    i32::from(self.set_fullscreen(self.display_mode != 0)? == 0)
                 } else {
                     // The other commands dispatch dialogs owned by the Win32 window.
                     0
@@ -505,6 +682,7 @@ impl Host {
             43 => self.read_slot(call)?,
             44 => self.describe_slot(call)?,
             45 => self.preview_slot(call)?,
+            46..=48 => self.edit_slot(call)?,
             49 => {
                 let include_history = self.application_options.get(1, 6).unwrap_or(0) != 0
                     && self.application_options.get(6, 7).unwrap_or(0) == 0;
@@ -633,9 +811,25 @@ impl Host {
                         gradient: None,
                         bold: false,
                         italic: false,
+                        antialias: true,
                     },
                 );
                 id
+            }
+            165 => {
+                let pointer = self.arg(call, 0)?.address()?;
+                let id = self.game.vm().read(pointer)?.integer()?;
+                if id == 0 {
+                    1
+                } else if self.fonts.remove(&id).is_some() {
+                    if self.font == Some(id) {
+                        self.font = None;
+                    }
+                    self.game.vm_mut().write(pointer, Word::Integer(0))?;
+                    0
+                } else {
+                    2
+                }
             }
             166 => {
                 let id = self.arg(call, 0)?.integer()?;
@@ -674,6 +868,16 @@ impl Host {
                 font.bold = bold;
                 font.italic = italic;
                 0
+            }
+            171 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let antialias = self.arg(call, 1)?.integer()? as u8 != 0;
+                if let Some(font) = self.fonts.get_mut(&id) {
+                    font.antialias = antialias;
+                    1
+                } else {
+                    0
+                }
             }
             172..=174 | 176 => {
                 let id = self.arg(call, 0)?.integer()?;
@@ -722,6 +926,16 @@ impl Host {
             }
             183 | 184 => self.measure_text(call)?,
             185..=188 => self.draw_text(call)?,
+            189 => crate::text::FAMILIES.len() as i32,
+            191 => {
+                let index = self.arg(call, 0)?.integer()? as usize;
+                let word = crate::text::FAMILIES
+                    .get(index)
+                    .map_or(Word::Integer(0), |name| {
+                        self.game.vm_mut().host_text(1 + index, name.as_bytes())
+                    });
+                return Ok(Some(word));
+            }
             196 => {
                 self.graphics.clear();
                 0
@@ -740,6 +954,17 @@ impl Host {
             }
             // No original file-buffer cache is enabled: LPK members are read by range.
             200 => 1,
+            // The software compositor presents the full logical canvas.
+            205 => 0,
+            206 => {
+                let rect = [0, 0, self.system.width as i32, self.system.height as i32];
+                for (index, value) in rect.into_iter().enumerate() {
+                    if let Word::Address(output) = self.arg(call, index)? {
+                        self.game.vm_mut().write(output, Word::Integer(value))?;
+                    }
+                }
+                1
+            }
             207 => {
                 let task = self.arg(call, 0)?.integer()?;
                 self.graphics
@@ -750,7 +975,7 @@ impl Host {
                     .tick(self.timers.now(), &mut self.graphics, &mut self.random);
                 self.effects
                     .tick(self.timers.now(), &mut self.graphics, &mut self.random);
-                self.graphics.present_display()?;
+                self.present_scene()?;
                 i32::from(
                     self.animations.status(task) != 0
                         || self.strips.playing(task)
@@ -1082,7 +1307,7 @@ impl Host {
             }
             232 => self.rasterize_text(call)?,
             233 => self.graphics.clone_bitmap(self.arg(call, 0)?.integer()?)?,
-            227 | 234 | 235 => {
+            222 | 227 | 234 | 235 => {
                 let width = self.arg(call, 0)?.integer()? as u32;
                 let height = self.arg(call, 1)?.integer()? as u32;
                 let depth = self.arg(call, 2)?.integer()? as u8;
@@ -1135,6 +1360,27 @@ impl Host {
                         _ => i32::from(surface.origin.1),
                     })
             }
+            242 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let x = self.arg(call, 1)?.integer()?;
+                let y = self.arg(call, 2)?.integer()?;
+                if id == 0 {
+                    -1
+                } else {
+                    i32::from(!self.graphics.button_color_key(id, [x, y]))
+                }
+            }
+            247 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let red = self.arg(call, 1)?.integer()? as u8;
+                let green = self.arg(call, 2)?.integer()? as u8;
+                let blue = self.arg(call, 3)?.integer()? as u8;
+                if id == 0 {
+                    -1
+                } else {
+                    i32::from(!self.graphics.fill(id, None, [red, green, blue, 255]))
+                }
+            }
             249 => {
                 let target = self.arg(call, 0)?.integer()?;
                 let source = self.arg(call, 1)?.integer()?;
@@ -1144,6 +1390,38 @@ impl Host {
                 self.arg(call, 0)?.integer()?,
                 self.arg(call, 1)?.integer()? as u8,
             )),
+            262 => {
+                let id = self.arg(call, 0)?.integer()?;
+                if self.graphics.surface(id).is_err() {
+                    return Ok(Some(Word::Integer(0)));
+                }
+                let region = self.bitmap_region(call, 1)?;
+                let position = if region.is_some() {
+                    [self.arg(call, 5)?.integer()?, self.arg(call, 6)?.integer()?]
+                } else {
+                    [0, 0]
+                };
+                self.graphics.texture_from_surface(id, region, position)?
+            }
+            266 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let rank = self.arg(call, 1)?.integer()?;
+                let alternate = rank != -1 && self.arg(call, 2)?.integer()? != 0;
+                self.graphics.attach_layer(
+                    self.graphics.display(),
+                    id,
+                    if rank == -1 { 0 } else { rank as u32 },
+                    0,
+                    alternate,
+                    false,
+                )
+            }
+            271 => {
+                let id = self.arg(call, 0)?.integer()?;
+                self.graphics
+                    .show_texture(id, self.arg(call, 1)?.integer()? & 1 != 0);
+                i32::from(self.graphics.texture_bounds(id).is_some())
+            }
             251 => {
                 let name = self.resource_name(call, 1)?;
                 let (rule, quake, transform) = match name.to_ascii_lowercase().as_str() {
@@ -1315,17 +1593,40 @@ impl Host {
                 };
                 i32::from(self.graphics.fill(id, within, [red, green, blue, alpha]))
             }
+            319 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let red = self.arg(call, 1)?.integer()? as u8;
+                let green = self.arg(call, 2)?.integer()? as u8;
+                let blue = self.arg(call, 3)?.integer()? as u8;
+                let region = self.bitmap_region(call, 4)?;
+                i32::from(self.graphics.fill(id, region, [red, green, blue, 255]))
+            }
             328 => self.copy_bitmap(call)?,
+            336 => {
+                let target = self.arg(call, 0)?.integer()?;
+                let source = self.arg(call, 1)?.integer()?;
+                let x = self.arg(call, 2)?.integer()?;
+                let (position, region) = if x == 0xffff {
+                    ([0; 2], None)
+                } else {
+                    (
+                        [x, self.arg(call, 3)?.integer()?],
+                        self.bitmap_region(call, 4)?,
+                    )
+                };
+                self.graphics
+                    .copy_bitmap_alpha(target, source, position, region)
+            }
             346 => {
                 let target = self.arg(call, 0)?.integer()?;
                 let level = self.arg(call, 1)?.integer()? as u16;
                 let region = self.bitmap_region(call, 2)?;
                 self.graphics.set_bitmap_brightness(target, level, region)
             }
-            332 | 362 => {
+            332 | 340 | 362 => {
                 let target = self.arg(call, 0)?.integer()?;
                 let source = self.arg(call, 1)?.integer()?;
-                let (arg, blend) = if call.function == 332 {
+                let (arg, blend) = if matches!(call.function, 332 | 340) {
                     (2, crate::graphics::BitmapBlend::Color)
                 } else {
                     (
@@ -1367,6 +1668,12 @@ impl Host {
                 let mode = self.arg(call, 1)?.integer()? as u8;
                 let region = self.bitmap_region(call, 2)?;
                 self.graphics.invert_bitmap_colors(target, region, mode)
+            }
+            379 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let level = self.arg(call, 1)?.integer()? as u16;
+                let region = self.bitmap_region(call, 2)?;
+                self.graphics.set_bitmap_alpha(id, level, region)
             }
             386 => {
                 let variant = self.arg(call, 2)?.integer()?;
@@ -1438,6 +1745,20 @@ impl Host {
                 self.graphics.texture_from_surface(id, rect, position)?
             }
             398 => self.graphics.clone_texture(self.arg(call, 0)?.integer()?)?,
+            399 => {
+                let width = self.arg(call, 0)?.integer()?;
+                let height = self.arg(call, 1)?.integer()?;
+                if width <= 0 || height <= 0 {
+                    return Ok(Some(Word::Integer(0)));
+                }
+                let color = self.arg(call, 2)?.integer()? as u32;
+                let [red, green, blue] = packed_rgb(color);
+                self.graphics.rectangle_texture(
+                    [width as u32, height as u32],
+                    [self.arg(call, 3)?.integer()?, self.arg(call, 4)?.integer()?],
+                    [red, green, blue, (color >> 24) as u8],
+                )?
+            }
             400 => {
                 self.graphics.clear_textures();
                 0
@@ -1649,6 +1970,8 @@ impl Host {
                 self.arg(call, 0)?.integer()?,
                 self.arg(call, 1)?.integer()? != 0,
             ),
+            // The CPU backend redraws the logical scene without DirectDraw's region list.
+            427 => 0,
             428 => {
                 let id = self.arg(call, 0)?.integer()?;
                 let visible = self.arg(call, 1)?.integer()? != 0;
@@ -1784,6 +2107,7 @@ impl Host {
                 self.slot_history = crate::state::SlotHistory::default();
                 0
             }
+            488 => i32::from(self.backlog_enabled),
             504 | 507 => {
                 let name_index = usize::from(call.function == 507);
                 let flags = self.arg(call, name_index + 1)?.integer()?;
@@ -1833,6 +2157,8 @@ impl Host {
                     .start(request, self.timers.now(), &mut self.graphics)?
             }
             509 => self.animations.status(self.arg(call, 0)?.integer()?),
+            510 => self.load_lip_clip(call)?,
+            511 => self.release_lip_clip(call)?,
             520 => {
                 if self.arg(call, 0)? == Word::Integer(0) {
                     1
@@ -1895,6 +2221,17 @@ impl Host {
                 &mut self.graphics,
                 &mut self.random,
             )?,
+            532 => self.start_lip_clip(call)?,
+            533 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let word = self
+                    .lip_headers
+                    .get(&id)
+                    .map_or(Word::Integer(0), |header| {
+                        self.game.vm_mut().host_text(0x1000_0001, header)
+                    });
+                return Ok(Some(word));
+            }
             534 => self.timers.now() as i32,
             536..=543 => {
                 let slot = if call.function >= 542 {
@@ -1946,6 +2283,7 @@ impl Host {
             ),
             574 => {
                 self.input.cursor_visible = self.arg(call, 0)?.integer()? & 1 != 0;
+                self.update_pointer_visibility();
                 0
             }
             575 => {
@@ -1962,12 +2300,7 @@ impl Host {
             576 => {
                 let x = self.arg(call, 0)?.integer()?;
                 let y = self.arg(call, 1)?.integer()?;
-                self.input.pointer =
-                    if (x as u32) < self.system.width && (y as u32) < self.system.height {
-                        [x, y]
-                    } else {
-                        [-1; 2]
-                    };
+                self.move_pointer([x, y]);
                 0
             }
             577 => self
@@ -1977,6 +2310,22 @@ impl Host {
                 let offset = (call.function - 578) as usize;
                 i32::from(self.input.mouse(offset % 3, offset < 3))
             }
+            572 => {
+                self.system_cursor = self.arg(call, 0)?.integer()? as u8;
+                self.update_pointer_visibility();
+                0
+            }
+            584 | 585 => {
+                let wheel = self.input.wheel();
+                if let Word::Address(output) = self.arg(call, 0)? {
+                    self.game.vm_mut().write(output, Word::Integer(wheel))?;
+                }
+                i32::from(if call.function == 584 {
+                    wheel > 0
+                } else {
+                    wheel < 0
+                })
+            }
             589 => {
                 if self.arg(call, 0)?.integer()? != 0 {
                     return Ok(None);
@@ -1985,6 +2334,46 @@ impl Host {
                     self.audio = Some(Output::open(&self.audio_control)?);
                 }
                 0
+            }
+            596 => {
+                if self.arg(call, 0)? == Word::Integer(0) {
+                    return Ok(Some(Word::Integer(0)));
+                }
+                let name = self.resource_name(call, 0)?;
+                let bytes = match self.game.assets_mut().read(&name, 64 * 1024 * 1024) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(Some(Word::Integer(0)));
+                    }
+                    Err(error) => return Err(error),
+                };
+                let id = self.graphics.next_surface()?;
+                if self
+                    .channels
+                    .load_sample(id, &bytes, &self.audio_control.stop)
+                {
+                    id
+                } else {
+                    0
+                }
+            }
+            597 => {
+                let sample = self.arg(call, 0)?.integer()?;
+                let player = self.graphics.next_surface()?;
+                if self.channels.create_sample_player(sample, player) {
+                    player
+                } else {
+                    0
+                }
+            }
+            600 => {
+                let pointer = self.arg(call, 0)?.address()?;
+                let handle = self.game.vm().read(pointer)?.integer()?;
+                let result = self.channels.free_sample(handle);
+                if result == 0 {
+                    self.game.vm_mut().write(pointer, Word::Integer(0))?;
+                }
+                result
             }
             601..=605 => {
                 let handle = self.arg(call, 0)?.integer()?;
@@ -2003,6 +2392,73 @@ impl Host {
             616 => self
                 .channels
                 .set_handle_gain(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?),
+            626 => {
+                self.movie = None;
+                self.graphics.hide_movie_frame();
+                0
+            }
+            628 => {
+                if let Some(movie) = &mut self.movie {
+                    movie.play();
+                    0
+                } else {
+                    -1
+                }
+            }
+            632 => {
+                let rect = [
+                    self.arg(call, 0)?.integer()?,
+                    self.arg(call, 1)?.integer()?,
+                    self.arg(call, 2)?.integer()?,
+                    self.arg(call, 3)?.integer()?,
+                ];
+                if let Some(movie) = &mut self.movie {
+                    movie.rect = rect;
+                    self.graphics.move_movie_frame(rect);
+                    0
+                } else {
+                    -1
+                }
+            }
+            638 => i32::from(self.movie.as_ref().is_some_and(|movie| movie.playing())),
+            639 => {
+                let gain = self.arg(call, 0)?.integer()?;
+                if let Some(movie) = &mut self.movie {
+                    movie.set_volume(gain);
+                    0
+                } else {
+                    -1
+                }
+            }
+            645 => {
+                let group = self.arg(call, 0)?.integer()?;
+                let setting = self.arg(call, 1)?.integer()?;
+                let value = self.arg(call, 2)?.integer()?;
+                match group {
+                    0 | 1 => self.channels.set_enabled(group as usize, setting != 0),
+                    2 if (0..=2).contains(&setting) => {
+                        self.channels.set_enabled(setting as usize + 1, value != 0)
+                    }
+                    3 if (0..=2).contains(&setting) => {
+                        self.channels.set_channel_gain(value, false, 1 << setting)
+                    }
+                    _ => {}
+                }
+                0
+            }
+            647 => {
+                self.channels.set_channel_gain(
+                    self.arg(call, 0)?.integer()?,
+                    self.arg(call, 1)?.integer()? != 0,
+                    self.arg(call, 2)?.integer()? as u8,
+                );
+                0
+            }
+            648 => {
+                self.channels
+                    .set_music_volume(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?);
+                0
+            }
             650 | 655 | 657 => {
                 let index = usize::from(call.function != 650);
                 let mode = self.arg(call, index + 1)?.integer()?;
@@ -2155,6 +2611,17 @@ impl Host {
             }
 
             679 | 680 => self.open_image_button(call)?,
+            682 => self.open_selection_button(call)?,
+            685 => self.open_editor(call)?,
+            687 => self.open_slider(call)?,
+            688 => self.menu.set_slider_range(
+                self.arg(call, 0)?.integer()?,
+                self.arg(call, 1)?.integer()?,
+                self.arg(call, 2)?
+                    .integer()?
+                    .saturating_sub(self.arg(call, 3)?.integer()?),
+                &mut self.graphics,
+            ),
             689 | 690 => self.open_scroll_control(call)?,
             691 => {
                 let font = self.arg(call, 5)?.integer()?;
@@ -2197,6 +2664,7 @@ impl Host {
                 self.menu
                     .create_hotspot(&mut self.graphics, rect, center, mouse, can_activate)?
             }
+            693 => self.open_selection_list(call)?,
             694 => {
                 let target = self.arg(call, 0)?.integer()?;
                 if self.graphics.surface(target).is_ok() {
@@ -2228,12 +2696,26 @@ impl Host {
                 self.menu.reset_input();
                 0
             }
-            698 => self.menu.update(
-                &mut self.input,
-                &mut self.graphics,
-                &mut self.dialogue.choices_read,
-            )?,
+            698 => {
+                let event = self.menu.update(
+                    &mut self.input,
+                    &mut self.graphics,
+                    &mut self.dialogue.choices_read,
+                )?;
+                for id in self.menu.dirty_selection_lists() {
+                    self.draw_selection_list(id)?;
+                }
+                self.update_editor()?;
+                event
+            }
             699 => self.menu.take_command(),
+            700 => self.menu.focus_control(
+                self.arg(call, 0)?.integer()?,
+                self.input.pointer,
+                &self.graphics,
+            ),
+            701 => self.menu.pressed_control(),
+            702 => self.menu.focused_control(),
             703 => {
                 self.menu.free_all(&mut self.graphics);
                 0
@@ -2271,6 +2753,10 @@ impl Host {
                 self.menu.clear_routing();
                 0
             }
+            711 => {
+                self.editing_enabled = self.arg(call, 0)?.integer()? != 0;
+                0
+            }
             713 => self.menu.push_routing(),
             714 => self.menu.pop_routing(),
             715 => {
@@ -2290,6 +2776,18 @@ impl Host {
                     self.menu.set_tooltip(id, text);
                     1
                 }
+            }
+            717 => {
+                let id = self.arg(call, 0)?.integer()?;
+                self.menu.set_control_navigation(
+                    id,
+                    [
+                        self.arg(call, 1)?.integer()?,
+                        self.arg(call, 2)?.integer()?,
+                        self.arg(call, 3)?.integer()?,
+                        self.arg(call, 4)?.integer()?,
+                    ],
+                )
             }
             719 => {
                 let id = self.arg(call, 0)?.integer()?;
@@ -2342,7 +2840,11 @@ impl Host {
                 .image_handle(self.arg(call, 0)?.integer()?, call.function == 728),
             729 => {
                 let handle = self.arg(call, 0)?.integer()?;
-                if self.menu.scroll_font(handle).is_some() && !self.menu.is_message_window(handle) {
+                if self.editors.contains_key(&handle) {
+                    self.set_editor_text(handle, self.arg(call, 1)?)?
+                } else if self.menu.scroll_font(handle).is_some()
+                    && !self.menu.is_message_window(handle)
+                {
                     self.append_scroll_text(call)?
                 } else if let Word::Integer(value) = self.arg(call, 1)? {
                     self.menu.set_control_value(handle, value)
@@ -2350,11 +2852,27 @@ impl Host {
                     -1
                 }
             }
-            730 => self.menu.selection_state(self.arg(call, 0)?.integer()?),
+            730 => {
+                let id = self.arg(call, 0)?.integer()?;
+                if self.editors.contains_key(&id) {
+                    return Ok(Some(self.editor_text(id)));
+                }
+                self.menu.selection_state(id)
+            }
             731 => {
                 let id = self.arg(call, 0)?.integer()?;
                 self.menu
                     .rectangular_hit(id, self.arg(call, 1)?.integer()? != 0)
+            }
+            732 => {
+                let id = self.arg(call, 0)?.integer()?;
+                let disabled = self.arg(call, 1)?.integer()? != 0;
+                if self.menu.has_button(id) || self.menu.scroll_font(id).is_some() {
+                    self.menu.set_enabled(id, !disabled);
+                    0
+                } else {
+                    -1
+                }
             }
             746 => {
                 let id = self.arg(call, 0)?.integer()?;
@@ -2364,6 +2882,23 @@ impl Host {
                 )
             }
             747 => self.scroll_caret(call)?,
+            736 => {
+                self.editor_appearance = [
+                    self.arg(call, 0)?.integer()? as u32,
+                    self.arg(call, 1)?.integer()? as u32,
+                    self.arg(call, 2)?.integer()? as u32,
+                ];
+                0
+            }
+            739 => {
+                self.selection_colors = [
+                    self.arg(call, 0)?.integer()? as u32,
+                    self.arg(call, 1)?.integer()? as u32,
+                    self.arg(call, 2)?.integer()? as u32,
+                ];
+                0
+            }
+            748..=751 => self.update_selection_list(call)?,
             734 => self
                 .menu
                 .radio_selection(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?),
@@ -2563,6 +3098,109 @@ impl Host {
             self.arg(call, parameter + 2)?.integer()?,
             self.arg(call, parameter + 3)?.integer()?,
         ]))
+    }
+
+    fn present_scene(&mut self) -> io::Result<()> {
+        use std::time::{Duration, Instant};
+
+        if !self.active_host_option {
+            self.defer_scene_until = None;
+            return self.graphics.present_display();
+        }
+        let now = Instant::now();
+        if self.defer_scene_until.is_some_and(|until| now < until) {
+            return Ok(());
+        }
+        self.graphics.present_display()?;
+        let finished = Instant::now();
+        let frame_period = Duration::from_nanos(16_666_667);
+        let overrun = (finished - now)
+            .saturating_sub(frame_period)
+            .min(frame_period);
+        self.defer_scene_until = Some(finished + overrun);
+        Ok(())
+    }
+
+    fn move_pointer(&mut self, [x, y]: [i32; 2]) {
+        use shinki_emu_sdk::runtime::{PointerRequest, WindowCommand};
+
+        if (x as u32) >= self.system.width || (y as u32) >= self.system.height {
+            self.input.pointer = [-1; 2];
+            return;
+        }
+        self.input.pointer = [x, y];
+        if let Some(window) = &mut self.window {
+            window.control(WindowCommand::SetPointer(PointerRequest {
+                logical_x: Some(x),
+                logical_y: Some(y),
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn update_pointer_visibility(&mut self) {
+        use shinki_emu_sdk::runtime::{PointerRequest, WindowCommand};
+
+        if let Some(window) = &mut self.window {
+            window.control(WindowCommand::SetPointer(PointerRequest {
+                visible: Some(self.system_cursor != 5 && self.input.cursor_visible),
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn set_fullscreen(&mut self, fullscreen: bool) -> io::Result<i32> {
+        let changed = self.window.as_mut().is_some_and(|window| {
+            window.control(shinki_emu_sdk::runtime::WindowCommand::SetFullscreen(
+                fullscreen,
+            ))
+        });
+        if changed {
+            self.display_mode = i32::from(!fullscreen);
+            self.user_config
+                .set_byte(3, 0, if fullscreen { 1 } else { 2 });
+            self.write_save_file("USER.CFG", &self.user_config.encode())?;
+            Ok(0)
+        } else {
+            Ok(3)
+        }
+    }
+
+    fn open_movie(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
+        if !self.movie_open_pending {
+            self.movie = None;
+            self.graphics.hide_movie_frame();
+            let name = self.resource_name(call, 0)?;
+            let bytes = match self
+                .game
+                .assets_mut()
+                .read(&name, crate::movie::MAX_MOVIE_BYTES)
+            {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(1)),
+                Err(error) => return Err(error),
+            };
+            let [width, height] = [self.system.width as i32, self.system.height as i32];
+            self.movie = Some(crate::movie::Movie::open(
+                bytes,
+                self.system.save_root.clone(),
+                [0, 0, width, height],
+            )?);
+            self.movie_open_pending = true;
+        }
+        let result = self.movie.as_mut().unwrap().poll_open();
+        match result {
+            Ok(false) => Ok(None),
+            Ok(true) => {
+                self.movie_open_pending = false;
+                Ok(Some(0))
+            }
+            Err(_) => {
+                self.movie_open_pending = false;
+                self.movie = None;
+                Ok(Some(1))
+            }
+        }
     }
 
     fn blend_bitmap_rule(&mut self, call: NativeCall) -> io::Result<i32> {
@@ -3075,8 +3713,9 @@ impl Host {
                 atlas,
                 owns_atlas: from_file,
                 position,
-                press_frame,
-                disabled_frame,
+                frames: 2 + u8::from(press_frame) + u8::from(disabled_frame),
+                vertical_frames: false,
+                kind: if press_frame { 1 } else { 3 },
                 blend,
                 priority,
             },
@@ -4038,6 +4677,52 @@ impl Host {
         Ok(0)
     }
 
+    fn edit_slot(&mut self, call: NativeCall) -> io::Result<i32> {
+        let group = self.arg(call, 0)?.integer()?;
+        let index = self.arg(call, 1)?.integer()?;
+        let Some(source) = self.existing_slot_name(group, index)? else {
+            return Ok(if call.function == 46 { -1 } else { 1 });
+        };
+        let source_path = self.system.save_root.join(&source);
+        let modified = match std::fs::metadata(&source_path) {
+            Ok(metadata) if metadata.is_file() => metadata.modified().ok(),
+            Ok(_) => return Ok(if call.function == 46 { -1 } else { 1 }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(if call.function == 46 { -1 } else { 1 });
+            }
+            Err(error) => return Err(error),
+        };
+        if call.function == 48 {
+            return Ok(match std::fs::remove_file(source_path) {
+                Ok(()) => 0,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => 2,
+                Err(error) => return Err(error),
+            });
+        }
+        let Some(mut bytes) = self.read_save_file(&source)? else {
+            return Ok(if call.function == 46 { 1 } else { 3 });
+        };
+        if call.function == 47 {
+            let Some(target) =
+                slot_file_name(self.arg(call, 2)?.integer()?, self.arg(call, 3)?.integer()?)
+            else {
+                return Ok(3);
+            };
+            if target == source {
+                return Ok(3);
+            }
+            self.write_save_file_with_time(&target, &bytes, modified)?;
+            return Ok(0);
+        }
+        if let Word::Address(pointer) = self.arg(call, 2)? {
+            let memo = self.game.vm().text(pointer)?;
+            let length = self.encoded_prefix_length(&memo, 139);
+            shinki_emu_lucifen_formats::SaveSlot::set_memo(&mut bytes, &memo[..length])?;
+            self.write_save_file(&source, &bytes)?;
+        }
+        Ok(0)
+    }
+
     fn restore_slot_state(&mut self, state: &[u8]) -> io::Result<()> {
         let (history, checkpoint) = self.game.vm_mut().decode_slot(state)?;
         self.dialogue.clear_message();
@@ -4245,6 +4930,13 @@ impl Host {
             return Ok(previous);
         };
         let value = self.game.vm().text(address)?;
+        let count = self.encoded_prefix_length(&value, limit);
+        let mut output = [0; N];
+        output[..count].copy_from_slice(&value[..count]);
+        Ok(output)
+    }
+
+    fn encoded_prefix_length(&self, value: &[u8], limit: usize) -> usize {
         let mut count = value.len().min(limit);
         if count < value.len() {
             while count > 0
@@ -4256,9 +4948,7 @@ impl Host {
                 count -= 1;
             }
         }
-        let mut output = [0; N];
-        output[..count].copy_from_slice(&value[..count]);
-        Ok(output)
+        count
     }
 
     fn thumbnail_condition(&self, index: usize) -> io::Result<bool> {
@@ -4363,10 +5053,22 @@ impl Host {
     }
 
     fn write_save_file(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.write_save_file_with_time(name, bytes, None)
+    }
+
+    fn write_save_file_with_time(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        modified: Option<std::time::SystemTime>,
+    ) -> io::Result<()> {
         use std::io::Write;
         std::fs::create_dir_all(&self.system.save_root)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.system.save_root)?;
         file.write_all(bytes)?;
+        if let Some(modified) = modified {
+            file.as_file().set_modified(modified)?;
+        }
         file.as_file().sync_all()?;
         file.persist(self.system.save_root.join(name))
             .map_err(|error| error.error)?;
@@ -4472,6 +5174,7 @@ impl Host {
                 }
                 self.app_build_id.as_deref().unwrap()
             }
+            1 => self.install_media_path(),
             3 => &[],
             _ => {
                 return Err(io::Error::new(
@@ -4678,6 +5381,7 @@ mod tests {
             gradient: None,
             bold: false,
             italic: false,
+            antialias: true,
         };
         let engine = Text::open(false).unwrap();
         let layout = engine.shape(&font, "OO\nOO".into(), 64).unwrap();

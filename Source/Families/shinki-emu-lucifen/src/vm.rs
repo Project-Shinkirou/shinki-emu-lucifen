@@ -739,14 +739,13 @@ impl Vm {
         Ok(())
     }
 
-    pub(crate) fn host_text(&mut self, bytes: &[u8]) -> Word {
-        // The application configuration exposes a stable C string pointer.
-        // This module is data-only and cannot be used as a jump target.
-        const HOST_TEXT: usize = usize::MAX;
+    pub(crate) fn host_text(&mut self, slot: usize, bytes: &[u8]) -> Word {
+        // Host strings are data-only and stay addressable across script calls.
+        let module = usize::MAX - slot;
         let mut image = bytes.to_vec();
         image.push(0);
         self.modules.insert(
-            HOST_TEXT,
+            module,
             Module {
                 image,
                 code_len: 0,
@@ -754,10 +753,7 @@ impl Vm {
                 writes: BTreeMap::new(),
             },
         );
-        Word::Address(Address::Image {
-            module: HOST_TEXT,
-            offset: 0,
-        })
+        Word::Address(Address::Image { module, offset: 0 })
     }
 
     pub fn argument(&self, call: NativeCall, index: usize) -> io::Result<Word> {

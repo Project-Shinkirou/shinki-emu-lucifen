@@ -24,6 +24,7 @@ use std::{
 const PLUGIN_ID: &str = "shinki.emu.lucifen";
 const FORMATS: &[abi::Bytes] = &[abi::Bytes::from_static(FORMAT_ID.as_bytes())];
 const TEXT_ENCODING: &str = "text_encoding";
+const MEDIA_ROOT: &str = "media_root";
 #[cfg(not(target_env = "ohos"))]
 const HEADLESS_AUDIO_DEVICE: &str = "headless_audio_device";
 #[cfg(not(target_env = "ohos"))]
@@ -62,6 +63,32 @@ const CONFIGURATION: &[abi::ConfigField] = &[
         choices: std::ptr::null(),
         choice_count: 0,
         description: abi::Bytes::from_static(b"cp932 or gbk"),
+        choice_labels: std::ptr::null(),
+        step: 0.0,
+        unit: abi::Bytes::EMPTY,
+    },
+    abi::ConfigField {
+        id: abi::Bytes::from_static(MEDIA_ROOT.as_bytes()),
+        label: abi::Bytes::from_static(b"Game media directory"),
+        group: abi::Bytes::from_static(b"Installation"),
+        default_value: abi::ConfigValue {
+            kind: abi::VALUE_STRING,
+            reserved: 0,
+            integer: 0,
+            number: 0.0,
+            text: abi::Bytes::EMPTY,
+        },
+        integer_min: 0,
+        integer_max: 0,
+        number_min: 0.0,
+        number_max: 0.0,
+        max_bytes: 4096,
+        flags: abi::CONFIG_FLAG_ADVANCED,
+        choices: std::ptr::null(),
+        choice_count: 0,
+        description: abi::Bytes::from_static(
+            b"Directory at the root of the original game media, if requested by the game.",
+        ),
         choice_labels: std::ptr::null(),
         step: 0.0,
         unit: abi::Bytes::EMPTY,
@@ -302,7 +329,7 @@ fn surface_info(width: u32, height: u32) -> abi::SurfaceInfo {
 }
 
 struct Shared {
-    services: ServiceContext,
+    services: Arc<ServiceContext>,
     audio: AudioControl,
     published: Mutex<Option<Published>>,
     surface: OnceLock<abi::SurfaceInfo>,
@@ -367,11 +394,15 @@ unsafe extern "C" fn open(
         let configuration =
             unsafe { native::config_entries(descriptor(), request) }.map_err(failure)?;
         let mut encoding = None;
+        let mut media = None;
         #[cfg(not(target_env = "ohos"))]
         let mut null_audio = false;
         for entry in configuration {
             match (entry.id.as_str(), entry.value) {
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
+                (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
+                    media = Some(PathBuf::from(value));
+                }
                 #[cfg(not(target_env = "ohos"))]
                 (HEADLESS_AUDIO_DEVICE, ConfigValue::Enum(device)) => {
                     null_audio = device == NULL_AUDIO_DEVICE;
@@ -391,15 +422,15 @@ unsafe extern "C" fn open(
         };
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
         let shared = Arc::new(Shared {
-            services: ServiceContext {
+            services: Arc::new(ServiceContext {
                 session: request.session_epoch,
                 epoch: AtomicU64::new(1),
                 cancelled: AtomicBool::new(false),
                 waiting: AtomicBool::new(false),
                 text: None,
-                window: None,
+                window: request.host.window.request.map(|_| request.host.window),
                 host_cancel: Some(request.host.cancellation),
-            },
+            }),
             audio,
             published: Mutex::default(),
             surface: OnceLock::new(),
@@ -422,6 +453,7 @@ unsafe extern "C" fn open(
                     run(
                         &root,
                         encoding.as_deref().unwrap_or("cp932"),
+                        media,
                         &worker_state,
                         &ready,
                         receiver,
@@ -470,6 +502,7 @@ unsafe extern "C" fn open(
 fn run(
     root: &Path,
     encoding: &str,
+    media: Option<PathBuf>,
     shared: &Shared,
     ready: &SyncSender<Result<abi::SurfaceInfo, NativeFailure>>,
     commands: Receiver<Command>,
@@ -477,6 +510,8 @@ fn run(
     let mut host = Host::open(root).map_err(runtime_error)?;
     host.set_text_encoding(encoding).map_err(runtime_error)?;
     host.configure_audio(shared.audio.clone());
+    host.configure_window(Arc::clone(&shared.services));
+    host.configure_media(media);
     let (width, height) = host.display_size();
     let info = surface_info(width, height);
     info.validate().map_err(failure)?;
@@ -485,6 +520,7 @@ fn run(
         .set(info)
         .map_err(|_| failure(abi::INVALID_STATE))?;
     let _ = ready.try_send(Ok(info));
+    host.restore_window_mode();
     let start = Instant::now();
     let mut paused = false;
     while !shared.services.is_cancelled() {
@@ -544,6 +580,7 @@ fn run(
                         }
                         #[cfg(target_env = "ohos")]
                         host.drain_audio().map_err(runtime_error)?;
+                        host.save_settings().map_err(runtime_error)?;
                         return Ok(());
                     }
                     Step::Calling(call) => {
@@ -558,6 +595,7 @@ fn run(
         }
         thread::park_timeout(Duration::from_millis(8));
     }
+    host.save_settings().map_err(runtime_error)?;
     Ok(())
 }
 

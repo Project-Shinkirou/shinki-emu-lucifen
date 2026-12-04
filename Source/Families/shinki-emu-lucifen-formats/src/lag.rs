@@ -15,7 +15,96 @@ pub struct Lag {
     images: Vec<Range<usize>>,
 }
 
+pub struct Lad<'a> {
+    pub header: [u8; 12],
+    pub sequences: Vec<Vec<AnimationFrame>>,
+    pub names: Vec<&'a [u8]>,
+}
+
+impl<'a> Lad<'a> {
+    pub fn parse(data: &'a [u8]) -> io::Result<Self> {
+        let mut data = data.strip_prefix(b"LAD\0").ok_or_else(invalid)?;
+        let header: [u8; 12] = take(&mut data, 12)?.try_into().unwrap();
+        let sequences = half(&header, 6).unwrap() as usize;
+        let extra = word(take(&mut data, 4)?, 0).unwrap() as usize;
+        take(&mut data, extra)?;
+        let frames = word(take(&mut data, 4)?, 0).unwrap() as usize;
+        let records = take(&mut data, frames.checked_mul(16).ok_or_else(invalid)?)?;
+        let names = word(take(&mut data, 4)?, 0).unwrap() as usize;
+        let mut images = Vec::new();
+        for _ in 0..names {
+            let length = half(take(&mut data, 2)?, 0).unwrap() as usize;
+            let name = take(&mut data, length)?;
+            let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+            if name.is_empty() {
+                return Err(invalid());
+            }
+            images.push(name);
+            take(&mut data, 4)?;
+        }
+        if sequences == 0 || sequences > frames + 1 {
+            return Err(invalid());
+        }
+        let mut timeline = vec![Vec::new()];
+        for record in records.chunks_exact(16) {
+            let image = word(record, 0).unwrap() as i32;
+            let milliseconds = word(record, 4).unwrap();
+            if image < 0 && milliseconds == 0 {
+                if timeline.len() == sequences {
+                    break;
+                }
+                timeline.push(Vec::new());
+            } else if (image as usize) < images.len() {
+                timeline.last_mut().unwrap().push(AnimationFrame {
+                    image: image as usize,
+                    milliseconds,
+                    x: half(record, 8).unwrap() as i16,
+                    y: half(record, 10).unwrap() as i16,
+                });
+            } else {
+                return Err(invalid());
+            }
+        }
+        if timeline.len() != sequences {
+            return Err(invalid());
+        }
+        Ok(Self {
+            header,
+            sequences: timeline,
+            names: images,
+        })
+    }
+}
+
+fn take<'a>(bytes: &mut &'a [u8], size: usize) -> io::Result<&'a [u8]> {
+    let (part, rest) = bytes.split_at_checked(size).ok_or_else(invalid)?;
+    *bytes = rest;
+    Ok(part)
+}
+
 impl Lag {
+    pub fn from_named_frames(
+        sequences: Vec<Vec<AnimationFrame>>,
+        images: Vec<Vec<u8>>,
+    ) -> io::Result<Self> {
+        let mut data = Vec::new();
+        let mut ranges = Vec::with_capacity(images.len());
+        for image in images {
+            let start = data.len();
+            let end = start
+                .checked_add(image.len())
+                .filter(|&end| end <= 128 * 1024 * 1024)
+                .ok_or_else(invalid)?;
+            data.extend(image);
+            ranges.push(start..end);
+        }
+        Ok(Self {
+            data,
+            sequences,
+            images: ranges,
+        })
+    }
+
     pub fn parse(data: Vec<u8>) -> io::Result<Self> {
         if !data.starts_with(b"LAG\0") {
             return Err(invalid());
@@ -98,4 +187,35 @@ fn half(bytes: &[u8], offset: usize) -> Option<u16> {
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid Lucifen LAG animation")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lad_resolves_named_frames_into_the_shared_player_format() {
+        let mut bytes = b"LAD\0".to_vec();
+        let mut header = [0; 12];
+        header[6] = 1;
+        bytes.extend_from_slice(&header);
+        for word in [0, 2, 0, 80, 0, 0, u32::MAX, 0, 0, 0, 1] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let name = b"mouth.elg\0";
+        bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&[0; 4]);
+
+        let lad = Lad::parse(&bytes).unwrap();
+        assert_eq!(lad.header, header);
+        assert_eq!(lad.names, [b"mouth.elg"]);
+        assert_eq!(lad.sequences[0][0].milliseconds, 80);
+        let clip = Lag::from_named_frames(lad.sequences, vec![vec![4, 7]]).unwrap();
+        assert_eq!(
+            clip.image(clip.sequence(0).unwrap()[0].image),
+            Some(&[4, 7][..])
+        );
+        assert!(Lad::parse(&bytes[..bytes.len() - 1]).is_err());
+    }
 }

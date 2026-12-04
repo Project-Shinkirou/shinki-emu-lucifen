@@ -10,6 +10,7 @@ mod graphics;
 mod host;
 mod input;
 mod menu;
+mod movie;
 mod native;
 mod random;
 mod sound;

@@ -202,10 +202,27 @@ fn guid(bytes: &[u8]) -> bool {
     })
 }
 
-pub(crate) fn read_options(root: &Path, application: &AppConfig) -> io::Result<([i32; 12], i32)> {
-    let mut options = [0; 12];
-    let mut display_mode = 1;
-    if let Some(bytes) = read_configuration(&root.join("USER.CFG"), 64 * 1024)? {
+pub(crate) struct UserConfig {
+    blocks: [Vec<u8>; 3],
+    tail: Vec<u8>,
+}
+
+impl UserConfig {
+    pub(crate) fn open(root: &Path, saves: &Path) -> io::Result<Self> {
+        let bytes = match read_configuration(&saves.join("USER.CFG"), 64 * 1024)? {
+            Some(bytes) => Some(bytes),
+            None => read_configuration(&root.join("USER.CFG"), 64 * 1024)?,
+        };
+        let Some(bytes) = bytes else {
+            let mut blocks = [vec![0; 72], vec![0; 14], vec![0; 17]];
+            blocks[1][0] = 2;
+            blocks[1][10] = 1;
+            blocks[2][7] = 1;
+            return Ok(Self {
+                blocks,
+                tail: Vec::new(),
+            });
+        };
         let mut remaining = bytes.as_slice();
         let mut block = || -> io::Result<&[u8]> {
             let length =
@@ -216,12 +233,42 @@ pub(crate) fn read_options(root: &Path, application: &AppConfig) -> io::Result<(
             remaining = rest;
             Ok(block)
         };
-        let _ = block()?;
-        let window = block()?;
-        if let Some(&mode) = window.first() {
-            display_mode = i32::from(mode) - 1;
+        let blocks = [block()?.to_vec(), block()?.to_vec(), block()?.to_vec()];
+        Ok(Self {
+            blocks,
+            tail: remaining.to_vec(),
+        })
+    }
+
+    pub(crate) fn set_byte(&mut self, bank: u8, offset: usize, value: u8) {
+        let block = &mut self.blocks[usize::from(bank - 2)];
+        if offset >= block.len() {
+            block.resize(offset + 1, 0);
         }
-        let host = block()?;
+        block[offset] = value;
+    }
+
+    pub(crate) fn byte(&self, bank: u8, offset: usize) -> u8 {
+        self.blocks[usize::from(bank - 2)]
+            .get(offset)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut output = Vec::new();
+        for block in &self.blocks {
+            output.extend_from_slice(&(block.len() as u16).to_le_bytes());
+            output.extend_from_slice(block);
+        }
+        output.extend_from_slice(&self.tail);
+        output
+    }
+
+    pub(crate) fn options(&self, application: &AppConfig) -> ([i32; 12], i32) {
+        let mut options = [0; 12];
+        let [_, window, host] = self.blocks.each_ref();
+        let display_mode = i32::from(window.first().copied().unwrap_or(2)) - 1;
         let byte = |bytes: &[u8], offset| i32::from(bytes.get(offset).copied().unwrap_or_default());
         let word =
             |bytes: &[u8], offset: usize| byte(bytes, offset) | (byte(bytes, offset + 1) << 8);
@@ -234,11 +281,11 @@ pub(crate) fn read_options(root: &Path, application: &AppConfig) -> io::Result<(
             byte(host, 9),
             word(host, 11),
         ]);
+        for (offset, byte) in options[7..].iter_mut().zip(&application.0[164..169]) {
+            *offset = i32::from(*byte);
+        }
+        (options, display_mode)
     }
-    for (offset, byte) in options[7..].iter_mut().zip(&application.0[164..169]) {
-        *offset = i32::from(*byte);
-    }
-    Ok((options, display_mode))
 }
 
 fn read_configuration(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {

@@ -21,22 +21,117 @@ struct Button {
     width: i32,
     height: i32,
     frames: u8,
+    vertical_frames: bool,
     kind: u8,
     frame: u8,
     enabled: bool,
     rectangular_hit: bool,
+    neighbors: [i32; 4],
     selected: bool,
     radio_root: Option<i32>,
     command: i32,
     tooltip: Vec<u8>,
+    slider: Option<Slider>,
+    slider_arrows: Option<[i32; 2]>,
+    selection_list: Option<SelectionList>,
+}
+
+pub(crate) struct SelectionRow {
+    pub(crate) text: String,
+    pub(crate) checked: bool,
+}
+
+pub(crate) struct SelectionList {
+    pub(crate) bitmap: i32,
+    pub(crate) font: i32,
+    pub(crate) size: [i32; 2],
+    pub(crate) row_height: i32,
+    pub(crate) gap: i32,
+    pub(crate) colors: [u32; 3],
+    pub(crate) checks: Option<Arc<Surface>>,
+    pub(crate) scroll_bar: Arc<Surface>,
+    pub(crate) rows: Vec<SelectionRow>,
+    pub(crate) index: Option<usize>,
+    pub(crate) first: usize,
+    pub(crate) dirty: bool,
+}
+
+impl SelectionList {
+    pub(crate) fn visible_rows(&self) -> usize {
+        ((self.size[1] + self.gap) / (self.row_height + self.gap)).max(1) as usize
+    }
+
+    pub(crate) fn select(&mut self, index: i32) {
+        self.index = usize::try_from(index)
+            .ok()
+            .filter(|&row| row < self.rows.len());
+        if let Some(row) = self.index {
+            self.first = self
+                .first
+                .clamp((row + 1).saturating_sub(self.visible_rows()), row);
+        }
+        self.dirty = true;
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        let visible = self.visible_rows();
+        let tail = self.rows.len().saturating_sub(visible);
+        let bar_width = (self.scroll_bar.width / 3) as i32;
+        if tail != 0 && x >= self.size[0] - bar_width {
+            self.first = (y.clamp(0, self.size[1]) as usize * tail) / self.size[1] as usize;
+        } else {
+            let offset = (y / (self.row_height + self.gap)) as usize;
+            if offset < visible
+                && let Some(row) = self.rows.get_mut(self.first + offset)
+            {
+                if self
+                    .checks
+                    .as_ref()
+                    .is_some_and(|image| x < (image.width / 4) as i32)
+                {
+                    row.checked = !row.checked;
+                }
+                self.index = Some(self.first + offset);
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+struct Slider {
+    start: [i32; 2],
+    axis: usize,
+    travel: i32,
+    maximum: i32,
+    value: i32,
+    arrow_pressed: bool,
+}
+
+impl Slider {
+    fn value_at(&self, coordinate: i32) -> i32 {
+        let offset = coordinate
+            .saturating_sub(self.start[self.axis])
+            .clamp(0, self.travel);
+        ((i64::from(offset) * i64::from(self.maximum) + i64::from(self.travel / 2))
+            / i64::from(self.travel)) as i32
+    }
+
+    fn position(&self) -> [i32; 2] {
+        let mut position = self.start;
+        position[self.axis] = position[self.axis].saturating_add(
+            ((i64::from(self.value) * i64::from(self.travel)) / i64::from(self.maximum)) as i32,
+        );
+        position
+    }
 }
 
 pub(crate) struct DirectButton {
     pub(crate) atlas: i32,
     pub(crate) owns_atlas: bool,
     pub(crate) position: [i32; 2],
-    pub(crate) press_frame: bool,
-    pub(crate) disabled_frame: bool,
+    pub(crate) frames: u8,
+    pub(crate) vertical_frames: bool,
+    pub(crate) kind: u8,
     pub(crate) blend: u8,
     pub(crate) priority: u32,
 }
@@ -85,6 +180,8 @@ struct ScrollControl {
     automatic_message: bool,
     caret: [i32; 2],
     line_height: i32,
+    enabled: bool,
+    command: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -171,7 +268,20 @@ impl Default for Menu {
 }
 
 impl Button {
+    fn release(&self, handle: i32, graphics: &mut Graphics) {
+        graphics.free_texture(handle);
+        if self.owns_atlas {
+            graphics.free(self.atlas);
+        }
+        for arrow in self.slider_arrows.into_iter().flatten() {
+            graphics.free_texture(arrow);
+        }
+    }
+
     fn sprite_frame(&self, focused: bool, pressed: bool) -> u8 {
+        if self.frames == 1 {
+            return 0;
+        }
         let state = if !self.enabled {
             3
         } else if focused {
@@ -216,16 +326,41 @@ impl Menu {
         self.command = -1;
     }
 
+    pub(crate) fn focus_control(&mut self, id: i32, pointer: [i32; 2], graphics: &Graphics) -> i32 {
+        let routed = self.routed_buttons();
+        if routed.is_empty() {
+            return 1;
+        }
+        if id != 0 && !routed.contains(&id) {
+            return 2;
+        }
+        if id != 0 && self.routed_command(id, graphics).is_none() {
+            return 3;
+        }
+        self.focus = (id != 0).then_some(id);
+        self.pointer = Some(pointer);
+        0
+    }
+
+    pub(crate) fn focused_control(&self) -> i32 {
+        self.focus.unwrap_or(0)
+    }
+
+    pub(crate) fn pressed_control(&self) -> i32 {
+        self.pressed.unwrap_or(0)
+    }
+
+    pub(crate) fn has_button(&self, id: i32) -> bool {
+        self.buttons.contains_key(&id)
+    }
+
     pub(crate) fn take_command(&mut self) -> i32 {
         std::mem::replace(&mut self.command, -1)
     }
 
     pub(crate) fn free(&mut self, handle: i32, graphics: &mut Graphics) -> bool {
         if let Some(button) = self.buttons.remove(&handle) {
-            graphics.free_texture(handle);
-            if button.owns_atlas {
-                graphics.free(button.atlas);
-            }
+            button.release(handle, graphics);
         } else if let Some(list) = self.text_lists.remove(&handle) {
             for row in list.rows {
                 self.free(row, graphics);
@@ -346,10 +481,7 @@ impl Menu {
 
     pub(crate) fn free_all(&mut self, graphics: &mut Graphics) {
         for (handle, button) in std::mem::take(&mut self.buttons) {
-            graphics.free_texture(handle);
-            if button.owns_atlas {
-                graphics.free(button.atlas);
-            }
+            button.release(handle, graphics);
         }
         self.text_lists.clear();
         self.hotspots.clear();
@@ -371,10 +503,19 @@ impl Menu {
         let Ok(atlas) = graphics.surface(setup.atlas) else {
             return Ok(0);
         };
-        let frames = 2 + u8::from(setup.press_frame) + u8::from(setup.disabled_frame);
-        let width = (atlas.width / u32::from(frames)) as i32;
-        let height = atlas.height as i32;
-        if width == 0 {
+        let frames = setup.frames;
+        let (width, height) = if setup.vertical_frames {
+            (
+                atlas.width as i32,
+                (atlas.height / u32::from(frames)) as i32,
+            )
+        } else {
+            (
+                (atlas.width / u32::from(frames)) as i32,
+                atlas.height as i32,
+            )
+        };
+        if width == 0 || height == 0 {
             return Ok(0);
         }
         let texture = graphics.texture_from_surface(
@@ -404,17 +545,45 @@ impl Menu {
                 width,
                 height,
                 frames,
-                kind: if setup.press_frame { 1 } else { 3 },
+                vertical_frames: setup.vertical_frames,
+                kind: setup.kind,
                 frame: 0,
                 enabled: true,
                 rectangular_hit: setup.blend == 0,
+                neighbors: [0; 4],
                 selected: false,
                 radio_root: None,
                 command: -1,
                 tooltip: Vec::new(),
+                slider: None,
+                slider_arrows: None,
+                selection_list: None,
             },
         );
         Ok(texture)
+    }
+
+    pub(crate) fn set_selection_list(&mut self, handle: i32, list: SelectionList) {
+        if let Some(button) = self.buttons.get_mut(&handle) {
+            button.selection_list = Some(list);
+        }
+    }
+
+    pub(crate) fn selection_list(&mut self, handle: i32) -> Option<&mut SelectionList> {
+        self.buttons.get_mut(&handle)?.selection_list.as_mut()
+    }
+
+    pub(crate) fn dirty_selection_lists(&self) -> Vec<i32> {
+        self.buttons
+            .iter()
+            .filter_map(|(&id, button)| {
+                button
+                    .selection_list
+                    .as_ref()
+                    .is_some_and(|list| list.dirty)
+                    .then_some(id)
+            })
+            .collect()
     }
 
     pub(crate) fn create_hotspot(
@@ -609,6 +778,8 @@ impl Menu {
                     automatic_message: false,
                     caret: [8, 8],
                     line_height: 0,
+                    enabled: true,
+                    command: -1,
                 },
             );
             Ok(texture)
@@ -701,14 +872,106 @@ impl Menu {
         let Some(button) = self.buttons.get_mut(&handle) else {
             return -1;
         };
+        if let Some(slider) = &mut button.slider {
+            slider.value = value.clamp(0, slider.maximum);
+            return 0;
+        }
+        if let Some(list) = &mut button.selection_list {
+            list.select(value);
+            return 0;
+        }
         match button.kind {
             1 => i32::from(std::mem::replace(&mut button.selected, value != 0) != (value != 0)),
-            3 | 4 => {
+            3..=9 => {
                 button.selected = value != 0;
                 0
             }
             _ => -1,
         }
+    }
+
+    pub(crate) fn set_slider_range(
+        &mut self,
+        handle: i32,
+        travel: i32,
+        maximum: i32,
+        graphics: &mut Graphics,
+    ) -> i32 {
+        let Some(button) = self.buttons.get_mut(&handle) else {
+            return -1;
+        };
+        let Some([x, y, ..]) = graphics.texture_bounds(handle) else {
+            return -1;
+        };
+        if travel <= 0 || maximum <= 0 {
+            return -1;
+        }
+        let axis = usize::from(!button.vertical_frames);
+        let initial = button.slider.as_ref().map_or([x, y], |slider| slider.start);
+        let mut start = initial;
+        let mut travel = travel;
+        if let Some([before, after]) = button.slider_arrows
+            && let (Some(first), Some(last)) = (
+                graphics.texture_bounds(before),
+                graphics.texture_bounds(after),
+            )
+        {
+            let first_size = first[axis + 2] - first[axis];
+            let last_size = last[axis + 2] - last[axis];
+            let knob_size = [button.width, button.height][axis];
+            start[axis] = first[axis].saturating_add(first_size);
+            let mut end = initial;
+            end[axis] = first[axis].saturating_add(travel.saturating_sub(last_size));
+            graphics.texture_move(after, end[0], end[1], false);
+            travel = travel
+                .saturating_sub(first_size + last_size + knob_size)
+                .max(1);
+        }
+        let slider = button.slider.get_or_insert(Slider {
+            start,
+            axis,
+            travel,
+            maximum,
+            value: 0,
+            arrow_pressed: false,
+        });
+        slider.start = start;
+        slider.travel = travel;
+        slider.maximum = maximum;
+        slider.value = slider.value.min(maximum);
+        0
+    }
+
+    pub(crate) fn set_slider_arrows(&mut self, handle: i32, arrows: [i32; 2]) {
+        if let Some(button) = self.buttons.get_mut(&handle) {
+            button.slider_arrows = Some(arrows);
+        }
+    }
+
+    pub(crate) fn create_slider_arrow(
+        &self,
+        image: i32,
+        frames: u32,
+        position: [i32; 2],
+        priority: u32,
+        graphics: &mut Graphics,
+    ) -> io::Result<i32> {
+        let bitmap = graphics.surface(image)?;
+        let width = bitmap.width / frames.max(1);
+        let height = bitmap.height;
+        let id = graphics.texture_from_surface(
+            image,
+            Some([0, 0, width as i32, height as i32]),
+            position,
+        )?;
+        if graphics.attach_layer(graphics.display(), id, priority, 0, self.overlay, false) != 0 {
+            graphics.free_texture(id);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid Lucifen slider arrow target",
+            ));
+        }
+        Ok(id)
     }
 
     pub(crate) fn set_message_appearance(
@@ -933,14 +1196,19 @@ impl Menu {
                 width,
                 height,
                 frames: 2,
+                vertical_frames: false,
                 kind: 3,
                 frame: 0,
                 enabled: !disabled,
                 rectangular_hit: true,
+                neighbors: [0; 4],
                 selected: false,
                 radio_root: None,
                 command,
                 tooltip: Vec::new(),
+                slider: None,
+                slider_arrows: None,
+                selection_list: None,
             },
         );
         list.rows.push(texture);
@@ -988,6 +1256,9 @@ impl Menu {
         if let Some(button) = self.buttons.get_mut(&handle) {
             button.command = command;
         }
+        if let Some(scroll) = self.scroll_controls.get_mut(&handle) {
+            scroll.command = command;
+        }
         if let Some(hotspot) = self.hotspots.get_mut(&handle) {
             hotspot.command = command;
         }
@@ -1015,6 +1286,9 @@ impl Menu {
         if let Some(hotspot) = self.hotspots.get_mut(&handle) {
             return i32::from(std::mem::replace(&mut hotspot.enabled, enabled) != enabled);
         }
+        if let Some(scroll) = self.scroll_controls.get_mut(&handle) {
+            return i32::from(std::mem::replace(&mut scroll.enabled, enabled) != enabled);
+        }
         let Some(button) = self.buttons.get_mut(&handle) else {
             return 0;
         };
@@ -1024,6 +1298,9 @@ impl Menu {
     pub(crate) fn enabled(&self, handle: i32) -> bool {
         if let Some(hotspot) = self.hotspots.get(&handle) {
             return hotspot.enabled;
+        }
+        if let Some(scroll) = self.scroll_controls.get(&handle) {
+            return scroll.enabled;
         }
         self.buttons
             .get(&handle)
@@ -1050,14 +1327,33 @@ impl Menu {
         0
     }
 
+    pub(crate) fn set_control_navigation(&mut self, handle: i32, neighbors: [i32; 4]) -> i32 {
+        let Some(button) = self.buttons.get_mut(&handle) else {
+            return 0;
+        };
+        button.neighbors = neighbors;
+        1
+    }
+
     pub(crate) fn selection_state(&self, handle: i32) -> i32 {
         if let Some(list) = self.text_lists.get(&handle) {
             return list.rows.len() as i32;
         }
-        self.buttons
-            .get(&handle)
-            .filter(|button| button.kind >= 4)
-            .map_or(-1, |button| i32::from(button.selected))
+        self.buttons.get(&handle).map_or(-1, |button| {
+            if let Some(list) = &button.selection_list {
+                return list.index.map_or(-1, |index| index as i32);
+            }
+            button.slider.as_ref().map_or_else(
+                || {
+                    if button.kind >= 4 {
+                        i32::from(button.selected)
+                    } else {
+                        -1
+                    }
+                },
+                |slider| slider.value,
+            )
+        })
     }
 
     pub(crate) fn radio_selection(&mut self, handle: i32, index: i32) -> i32 {
@@ -1132,7 +1428,8 @@ impl Menu {
                 self.hit_button(&routed, graphics, point)
             }
         });
-        let direction = match input.first_action(0, 4, true) {
+        let arrow = input.first_action(0, 4, true);
+        let direction = match arrow {
             0 | 2 => -1,
             1 | 3 => 1,
             _ => 0,
@@ -1145,6 +1442,9 @@ impl Menu {
                     self.hotspots
                         .get(&handle)
                         .is_some_and(|hotspot| hotspot.enabled)
+                        || self.scroll_controls.get(&handle).is_some_and(|scroll| {
+                            scroll.enabled && graphics.texture_visible(handle)
+                        })
                         || self
                             .buttons
                             .get(&handle)
@@ -1152,18 +1452,25 @@ impl Menu {
                 })
                 .collect();
             if !active.is_empty() {
+                let neighbor = self
+                    .focus
+                    .and_then(|focused| self.buttons.get(&focused))
+                    .map(|button| button.neighbors[[2, 3, 0, 1][arrow as usize]])
+                    .filter(|neighbor| active.contains(neighbor));
                 let index = self
                     .focus
                     .and_then(|handle| active.iter().position(|&id| id == handle));
-                self.focus = Some(
-                    active[match index {
-                        Some(index) => {
-                            (index as isize + direction).rem_euclid(active.len() as isize) as usize
-                        }
-                        None if direction < 0 => active.len() - 1,
-                        None => 0,
-                    }],
-                );
+                self.focus = neighbor.or_else(|| {
+                    Some(
+                        active[match index {
+                            Some(index) => (index as isize + direction)
+                                .rem_euclid(active.len() as isize)
+                                as usize,
+                            None if direction < 0 => active.len() - 1,
+                            None => 0,
+                        }],
+                    )
+                });
             }
         }
         let mut event = if direction == 0 { 0 } else { 4 };
@@ -1173,11 +1480,50 @@ impl Menu {
                 event = 1;
             }
         }
+        if let Some(handle) = self.pressed
+            && let Some(button) = self.buttons.get_mut(&handle)
+            && let Some(slider) = &mut button.slider
+            && (input.mouse(0, false) || release.is_some())
+        {
+            let handle_size = [button.width, button.height][slider.axis];
+            let coordinate =
+                release.unwrap_or(input.pointer)[slider.axis].saturating_sub(handle_size / 2);
+            let arrow = press.and_then(|[x, y]| {
+                let arrows = button.slider_arrows?;
+                arrows
+                    .iter()
+                    .position(|&arrow| graphics.hit_texture(arrow, x, y, false))
+            });
+            let value = if let Some(arrow) = arrow {
+                slider.arrow_pressed = true;
+                slider
+                    .value
+                    .saturating_add(if arrow == 0 { -1 } else { 1 })
+                    .clamp(0, slider.maximum)
+            } else if slider.arrow_pressed {
+                slider.value
+            } else {
+                slider.value_at(coordinate)
+            };
+            if release.is_some() {
+                slider.arrow_pressed = false;
+            }
+            if slider.value != value {
+                slider.value = value;
+                self.command = button.command;
+                event = 1;
+            }
+        }
         if let Some(point) = release {
             if let Some(handle) = self.pressed.take()
                 && self.hit_button(&routed, graphics, point) == Some(handle)
                 && let Some(command) = self.routed_command(handle, graphics)
             {
+                if let Some(list) = self.selection_list(handle)
+                    && let Some([x, y, ..]) = graphics.texture_bounds(handle)
+                {
+                    list.click(point[0].saturating_sub(x), point[1].saturating_sub(y));
+                }
                 self.toggle_button(handle, read);
                 self.command = command;
                 event = 1;
@@ -1207,10 +1553,28 @@ impl Menu {
                     && hotspot.mouse
                     && (left..left.saturating_add(width)).contains(&x)
                     && (top..top.saturating_add(height)).contains(&y)
+            }) || self.scroll_controls.get(&handle).is_some_and(|scroll| {
+                scroll.enabled
+                    && graphics.texture_visible(handle)
+                    && graphics.hit_texture(handle, x, y, false)
             }) || self.buttons.get(&handle).is_some_and(|button| {
                 button.enabled
                     && graphics.texture_visible(handle)
-                    && graphics.hit_texture(handle, x, y, !button.rectangular_hit)
+                    && button.slider.as_ref().map_or_else(
+                        || graphics.hit_texture(handle, x, y, !button.rectangular_hit),
+                        |slider| {
+                            let mut extent = [button.width, button.height];
+                            extent[slider.axis] = extent[slider.axis].saturating_add(slider.travel);
+                            button.slider_arrows.is_some_and(|arrows| {
+                                arrows
+                                    .into_iter()
+                                    .any(|arrow| graphics.hit_texture(arrow, x, y, false))
+                            }) || ((slider.start[0]..slider.start[0].saturating_add(extent[0]))
+                                .contains(&x)
+                                && (slider.start[1]..slider.start[1].saturating_add(extent[1]))
+                                    .contains(&y))
+                        },
+                    )
             })
         })
     }
@@ -1218,6 +1582,9 @@ impl Menu {
     fn routed_command(&self, handle: i32, graphics: &Graphics) -> Option<i32> {
         if let Some(hotspot) = self.hotspots.get(&handle) {
             return (hotspot.enabled && hotspot.can_activate).then_some(hotspot.command);
+        }
+        if let Some(scroll) = self.scroll_controls.get(&handle) {
+            return (scroll.enabled && graphics.texture_visible(handle)).then_some(scroll.command);
         }
         let button = self.buttons.get(&handle)?;
         (button.enabled && graphics.texture_visible(handle)).then_some(button.command)
@@ -1228,10 +1595,7 @@ impl Menu {
             if graphics.texture_bounds(id).is_some() {
                 true
             } else {
-                graphics.free_texture(id);
-                if button.owns_atlas {
-                    graphics.free(button.atlas);
-                }
+                button.release(id, graphics);
                 false
             }
         });
@@ -1242,12 +1606,20 @@ impl Menu {
                 || self.scroll_controls.contains_key(handle)
         });
         for (&handle, button) in &mut self.buttons {
+            if let Some(slider) = &button.slider {
+                let [x, y] = slider.position();
+                graphics.texture_move(handle, x, y, false);
+            }
             let state =
                 button.sprite_frame(self.focus == Some(handle), self.pressed == Some(handle));
             if button.frame != state {
-                let left = i32::from(state) * button.width;
-                graphics
-                    .set_texture_region(handle, [left, 0, left + button.width, button.height])?;
+                let frame = i32::from(state);
+                let [x, y] = if button.vertical_frames {
+                    [0, frame * button.height]
+                } else {
+                    [frame * button.width, 0]
+                };
+                graphics.set_texture_region(handle, [x, y, x + button.width, y + button.height])?;
                 button.frame = state;
             }
         }
@@ -1352,10 +1724,12 @@ impl Menu {
                         width,
                         height,
                         frames,
+                        vertical_frames: false,
                         kind: control.kind,
                         frame: 0,
                         enabled: true,
                         rectangular_hit: color_keyed,
+                        neighbors: [0; 4],
                         selected: radio_root == Some(texture),
                         radio_root,
                         command: if first_command < 0 {
@@ -1364,6 +1738,9 @@ impl Menu {
                             first_command.saturating_add(index as i32)
                         },
                         tooltip: Vec::new(),
+                        slider: None,
+                        slider_arrows: None,
+                        selection_list: None,
                     },
                 );
             }
@@ -1468,6 +1845,91 @@ mod tests {
             button: PointerButton::Primary,
             state,
         });
+    }
+
+    #[test]
+    fn dragging_slider_updates_value_and_keeps_capture_beyond_track() {
+        let mut menu = Menu::default();
+        let mut graphics = Graphics::open(80, 20).unwrap();
+        let atlas = graphics.create(7, 21).unwrap();
+        let slider = menu
+            .create_direct_button(
+                DirectButton {
+                    atlas,
+                    owns_atlas: true,
+                    position: [2, 1],
+                    frames: 3,
+                    vertical_frames: true,
+                    kind: 1,
+                    blend: 0,
+                    priority: 0,
+                },
+                &mut graphics,
+            )
+            .unwrap();
+        assert_eq!(menu.set_slider_range(slider, 40, 100, &mut graphics), 0);
+        assert_eq!(menu.attach_input(slider, 0), 0);
+        menu.set_command(slider, 20);
+        let mut input = Input::default();
+        let mut read = BTreeSet::new();
+        primary(&mut input, 5.0, KeyState::Pressed);
+        menu.update(&mut input, &mut graphics, &mut read).unwrap();
+        input.next_tick();
+        input.event(RuntimeEvent::PointerMove { x: 65.0, y: 15.0 });
+        menu.update(&mut input, &mut graphics, &mut read).unwrap();
+        assert_eq!(menu.selection_state(slider), 100);
+        assert_eq!(menu.take_command(), 20);
+        assert_eq!(graphics.texture_bounds(slider), Some([42, 1, 49, 8]));
+
+        primary(&mut input, 0.0, KeyState::Released);
+        menu.update(&mut input, &mut graphics, &mut read).unwrap();
+        assert_eq!(menu.selection_state(slider), 0);
+        assert_eq!(menu.take_command(), 20);
+    }
+
+    #[test]
+    fn vertical_slider_arrow_steps_without_jumping_to_the_bottom() {
+        let mut menu = Menu::default();
+        let mut graphics = Graphics::open(50, 70).unwrap();
+        let atlas = graphics.create(24, 8).unwrap();
+        let thumb = menu
+            .create_direct_button(
+                DirectButton {
+                    atlas,
+                    owns_atlas: true,
+                    position: [8, 1],
+                    frames: 3,
+                    vertical_frames: false,
+                    kind: 1,
+                    blend: 0,
+                    priority: 0,
+                },
+                &mut graphics,
+            )
+            .unwrap();
+        let arrow = graphics.create(16, 8).unwrap();
+        let up = menu
+            .create_slider_arrow(arrow, 2, [8, 1], 0, &mut graphics)
+            .unwrap();
+        let down = menu
+            .create_slider_arrow(arrow, 2, [8, 1], 0, &mut graphics)
+            .unwrap();
+        menu.set_slider_arrows(thumb, [up, down]);
+        assert_eq!(menu.set_slider_range(thumb, 60, 100, &mut graphics), 0);
+        assert_eq!(menu.attach_input(thumb, 0), 0);
+        menu.set_command(thumb, 20);
+        let mut input = Input::default();
+        input.event(RuntimeEvent::PointerMove { x: 12.0, y: 56.0 });
+        for state in [KeyState::Pressed, KeyState::Released] {
+            input.event(RuntimeEvent::PointerButton {
+                button: PointerButton::Primary,
+                state,
+            });
+        }
+        menu.update(&mut input, &mut graphics, &mut BTreeSet::new())
+            .unwrap();
+        assert_eq!(menu.selection_state(thumb), 1);
+        assert_eq!(menu.take_command(), 20);
     }
 
     #[test]

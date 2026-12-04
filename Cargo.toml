@@ -29,4 +29,5 @@ tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting"] }
 
 [patch.crates-io]
+ffmpeg-sys-next = { git = "https://github.com/Project-Shinkirou/rust-ffmpeg-sys", rev = "4d990f745d3605142240cb897063af12e20f7c2d" }
 kira = { git = "https://github.com/Project-Shinkirou/kira.git", rev = "d3b2c85160361adcd7c899bfd91c09b31cf7979c" }

@@ -41,6 +41,18 @@ pub struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// Change the native slot memo without moving or re-encoding its state.
+    pub fn set_memo(bytes: &mut [u8], memo: &[u8]) -> io::Result<()> {
+        if memo.len() >= SUMMARY_BYTES || memo.contains(&0) {
+            return Err(invalid());
+        }
+        let start = RECORD_BYTES - SUMMARY_BYTES;
+        let field = bytes.get_mut(start..RECORD_BYTES).ok_or_else(invalid)?;
+        field[..memo.len()].copy_from_slice(memo);
+        field[memo.len()] = 0;
+        Ok(())
+    }
+
     pub fn decode(bytes: &[u8], signature: [u8; 4]) -> io::Result<Self> {
         let (record, size_and_data) = bytes.split_at_checked(RECORD_BYTES).ok_or_else(invalid)?;
         if record[..4] != signature || record[4..8] != [0; 4] {
@@ -136,5 +148,24 @@ mod tests {
         native.extend([9, 0, 0, 0, 0, 0, 0, 0, 0x52]);
         native.extend(b"ABCABCABC");
         assert_eq!(slot.encode().unwrap(), native);
+    }
+
+    #[test]
+    fn editing_memo_leaves_native_payload_and_other_header_fields_intact() {
+        let slot = SaveSlot {
+            signature: *b"TEST",
+            thumbnail_bgr: vec![63; THUMBNAIL_BYTES],
+            chapter: [23; CHAPTER_BYTES],
+            summary: [51; SUMMARY_BYTES],
+            state: vec![1, 2, 3],
+        };
+        let before = slot.encode().unwrap();
+        let mut after = before.clone();
+        SaveSlot::set_memo(&mut after, b"new memo").unwrap();
+        let changed = SaveSlot::decode(&after, *b"TEST").unwrap();
+        assert_eq!(changed.chapter, slot.chapter);
+        assert_eq!(changed.thumbnail_bgr, slot.thumbnail_bgr);
+        assert_eq!(&changed.summary[..9], b"new memo\0");
+        assert_eq!(&after[RECORD_BYTES..], &before[RECORD_BYTES..]);
     }
 }

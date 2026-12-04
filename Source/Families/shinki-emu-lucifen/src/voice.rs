@@ -1,6 +1,9 @@
 use std::io;
 
 pub(crate) struct VoiceGroup {
+    label: Vec<u8>,
+    alternate_label: Option<Vec<u8>>,
+    first_entry: usize,
     pub enabled: bool,
     pub gain: i32,
     pub option: u8,
@@ -26,9 +29,12 @@ impl Voices {
             groups: Vec::with_capacity(groups),
         };
         for id in 0..groups {
-            text(&mut data)?; // Group label for the original preferences menu.
-            text(&mut data)?; // Optional label for the enabled-state control.
+            let label = text(&mut data)?.to_vec();
+            let alternate_label = text(&mut data)?;
             table.groups.push(VoiceGroup {
+                label,
+                alternate_label: (!alternate_label.is_empty()).then(|| alternate_label.to_vec()),
+                first_entry: table.entries.len(),
                 enabled: true,
                 gain: 256,
                 option: 0,
@@ -58,6 +64,26 @@ impl Voices {
 
     pub(crate) fn group(&self, index: usize) -> Option<&VoiceGroup> {
         self.groups.get(index)
+    }
+
+    pub(crate) fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub(crate) fn group_label(&self, index: usize, selector: i32) -> Option<&[u8]> {
+        let group = self.group(index)?;
+        match selector {
+            3 => Some(&group.label),
+            4 => group.alternate_label.as_deref(),
+            5 if group.option == 0 => Some(&group.label),
+            5 => Some(group.alternate_label.as_deref().unwrap_or_default()),
+            6 => self
+                .entries
+                .get(group.first_entry)
+                .filter(|(_, id)| *id == index)
+                .map(|(prefix, _)| prefix.as_slice()),
+            _ => None,
+        }
     }
 
     pub(crate) fn set_group(&mut self, index: usize, setting: i32, value: i32) -> i32 {

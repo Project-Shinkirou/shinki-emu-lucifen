@@ -9,6 +9,7 @@ use std::{io, sync::Arc};
 
 const JP: &str = "Noto Sans JP";
 const SC: &str = "Noto Sans SC";
+pub(crate) const FAMILIES: [&str; 2] = [JP, SC];
 
 #[derive(Clone)]
 pub(crate) struct Font {
@@ -22,6 +23,7 @@ pub(crate) struct Font {
     pub gradient: Option<[[u8; 3]; 2]>,
     pub bold: bool,
     pub italic: bool,
+    pub antialias: bool,
 }
 
 pub(crate) struct Text {
@@ -157,7 +159,12 @@ impl Text {
         width: u32,
         wrap: WrapPolicy,
     ) -> io::Result<Arc<LogicalTextLayout>> {
-        let families = if self.chinese { [SC, JP] } else { [JP, SC] };
+        let families = match font.family.as_str() {
+            JP => [JP, SC],
+            SC => [SC, JP],
+            _ if self.chinese => [SC, JP],
+            _ => [JP, SC],
+        };
         let covered = |value: char| {
             value.is_control()
                 || self

@@ -1,4 +1,4 @@
-use std::{io, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, io, sync::atomic::AtomicBool};
 
 mod output;
 #[cfg(any(target_env = "ohos", test))]
@@ -106,6 +106,8 @@ impl Channel {
 #[derive(Default)]
 pub(crate) struct Channels {
     slots: Vec<Channel>,
+    samples: BTreeMap<i32, kira::sound::static_sound::StaticSoundData>,
+    sample_players: BTreeMap<i32, Channel>,
     music: Channel,
     music_slot: bool,
     fading_music: Option<Channel>,
@@ -113,6 +115,7 @@ pub(crate) struct Channels {
     music_identity: Option<(String, Option<String>)>,
     previous_ms: Option<u32>,
     mix_buffer: Vec<f32>,
+    muted: [bool; 4],
 }
 
 pub(crate) struct Crossfade {
@@ -153,6 +156,72 @@ impl MusicSource<'_> {
 }
 
 impl Channels {
+    pub(crate) fn load_sample(&mut self, id: i32, bytes: &[u8], stop: &AtomicBool) -> bool {
+        if self.samples.len() >= 256 {
+            return false;
+        }
+        let Ok(clip) = shinki_emu_sdk::decode_audio(bytes, MAX_DECODED_FRAMES, stop) else {
+            return false;
+        };
+        self.samples.insert(id, clip);
+        true
+    }
+
+    pub(crate) fn create_sample_player(&mut self, sample: i32, player: i32) -> bool {
+        if self.sample_players.len() >= 256 {
+            return false;
+        }
+        let Some(clip) = self.samples.get(&sample) else {
+            return false;
+        };
+        self.sample_players.insert(
+            player,
+            Channel {
+                clip: Some(clip.clone()),
+                ..Channel::default()
+            },
+        );
+        true
+    }
+
+    pub(crate) fn free_sample(&mut self, handle: i32) -> i32 {
+        if handle == 0 {
+            1
+        } else if self.sample_players.remove(&handle).is_some()
+            || self.samples.remove(&handle).is_some()
+        {
+            0
+        } else {
+            2
+        }
+    }
+
+    pub(crate) fn set_music_volume(&mut self, volume: i32, gain: i32) {
+        if volume >= 0 {
+            self.music.volume = volume.min(100);
+        }
+        if gain >= 0 {
+            self.music.gain = gain.min(256);
+        }
+    }
+
+    pub(crate) fn set_channel_gain(&mut self, gain: i32, active_only: bool, mask: u8) {
+        if gain < 0 {
+            return;
+        }
+        for channel in &mut self.slots {
+            if channel.kind & mask != 0 && (!active_only || channel.clip.is_some()) {
+                channel.gain = gain.min(256);
+            }
+        }
+    }
+
+    pub(crate) fn set_enabled(&mut self, kind: usize, enabled: bool) {
+        if let Some(muted) = self.muted.get_mut(kind) {
+            *muted = !enabled;
+        }
+    }
+
     pub(crate) fn resize(&mut self, count: i32) -> i32 {
         let Ok(count) = usize::try_from(count) else {
             return 1;
@@ -309,7 +378,9 @@ impl Channels {
         } else if handle == (self.music_handle() ^ 1) {
             self.fading_music.as_ref()
         } else {
-            self.slots.get((handle ^ CHANNEL_HANDLE) as usize)
+            self.slots
+                .get((handle ^ CHANNEL_HANDLE) as usize)
+                .or_else(|| self.sample_players.get(&handle))
         }
     }
 
@@ -319,7 +390,9 @@ impl Channels {
         } else if handle == (self.music_handle() ^ 1) {
             self.fading_music.as_mut()
         } else {
-            self.slots.get_mut((handle ^ CHANNEL_HANDLE) as usize)
+            self.slots
+                .get_mut((handle ^ CHANNEL_HANDLE) as usize)
+                .or_else(|| self.sample_players.get_mut(&handle))
         }
     }
 
@@ -542,6 +615,7 @@ impl Channels {
                 .as_ref()
                 .is_some_and(|channel| channel.playing)
             || self.slots.iter().any(|channel| channel.playing)
+            || self.sample_players.values().any(|channel| channel.playing)
     }
 
     #[cfg(target_env = "ohos")]
@@ -550,6 +624,7 @@ impl Channels {
         for channel in self
             .slots
             .iter_mut()
+            .chain(self.sample_players.values_mut())
             .chain(std::iter::once(&mut self.music))
             .chain(self.fading_music.iter_mut())
         {
@@ -575,28 +650,51 @@ impl Channels {
         now_ms: u32,
         output: &mut Output,
         stop: &AtomicBool,
+        movie: Option<&mut crate::movie::Movie>,
     ) -> io::Result<()> {
         #[cfg(target_env = "ohos")]
         let submitted = self.present(output)?;
         let start = self.previous_ms.replace(now_ms).unwrap_or(now_ms);
-        let frames = (now_ms.wrapping_sub(start) as usize).min(40) * 48;
-        if frames == 0 || !self.any_playing() {
+        // The movie loop can yield at 20 Hz. Preserve its elapsed audio time
+        // even when a block spans more than the ordinary dialogue mix budget.
+        let limit = if movie.as_ref().is_some_and(|movie| movie.playing()) {
+            120
+        } else {
+            40
+        };
+        let frames = (now_ms.wrapping_sub(start) as usize).min(limit) * 48;
+        let movie_audio_active = movie.as_ref().is_some_and(|movie| movie.has_audio());
+        if frames == 0 || !self.any_playing() && !movie_audio_active {
             return Ok(());
         }
         let mut mix = std::mem::take(&mut self.mix_buffer);
         mix.clear();
         mix.resize(frames * 2, 0.0);
-        for channel in self
+        let muted = self.muted;
+        for (channel, suppressed) in self
             .slots
             .iter_mut()
-            .chain(std::iter::once(&mut self.music))
-            .chain(self.fading_music.iter_mut())
-            .filter(|channel| channel.playing)
+            .chain(self.sample_players.values_mut())
+            .map(|channel| {
+                let suppressed = (0..3).any(|bit| channel.kind & (1 << bit) != 0 && muted[bit + 1]);
+                (channel, suppressed)
+            })
+            .chain(std::iter::once((&mut self.music, muted[0])))
+            .chain(
+                self.fading_music
+                    .iter_mut()
+                    .map(|channel| (channel, muted[0])),
+            )
+            .filter(|(channel, _)| channel.playing)
         {
             if channel.clip.is_none() {
                 continue;
             }
-            let volume = channel.volume as f32 * channel.gain as f32 / 25_600.0;
+            let volume = if suppressed {
+                0.0
+            } else {
+                channel.volume as f32 * channel.gain as f32 / 25_600.0
+            };
             let left = 10.0_f32.powf(-channel.pan.max(0) as f32 / 2000.0);
             let right = 10.0_f32.powf(channel.pan.min(0) as f32 / 2000.0);
             #[cfg(target_env = "ohos")]
@@ -692,6 +790,9 @@ impl Channels {
                     .push(span, submitted + mixed_until as u64);
             }
         }
+        if let Some(movie) = movie {
+            movie.mix(&mut mix)?;
+        }
         self.retire_fade();
         for sample in &mut mix {
             *sample = sample.clamp(-1.0, 1.0);
@@ -701,7 +802,7 @@ impl Channels {
         };
         self.mix_buffer = buffer;
         #[cfg(not(target_env = "ohos"))]
-        if !self.any_playing() {
+        if !self.any_playing() && !movie_audio_active {
             output.flush(stop)?;
         }
         Ok(())

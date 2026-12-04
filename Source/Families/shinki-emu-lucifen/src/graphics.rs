@@ -47,6 +47,25 @@ impl Surface {
         &self.pixels
     }
 
+    pub(crate) fn from_bgra(width: u32, height: u32, mut pixels: Vec<u8>) -> io::Result<Self> {
+        let count = u64::from(width) * u64::from(height);
+        if !(1..=MAX_PIXELS).contains(&count) || count as usize * 4 != pixels.len() {
+            return Err(invalid("invalid Lucifen movie frame length"));
+        }
+        for [blue, _, red, alpha] in pixels.as_chunks_mut::<4>().0 {
+            std::mem::swap(blue, red);
+            *alpha = 255;
+        }
+        Ok(Self {
+            width,
+            height,
+            origin: (0, 0),
+            pixels,
+            indices: None,
+            group: 0,
+        })
+    }
+
     fn byte_len(&self) -> usize {
         self.pixels.len() + self.indices.as_ref().map_or(0, |indices| indices.len())
     }
@@ -832,6 +851,9 @@ pub struct Graphics {
     dirty: bool,
     presented_scene: Option<(i32, Arc<Surface>)>,
     presented: Option<Arc<Surface>>,
+    movie_frame: Option<(Arc<Surface>, [i32; 4])>,
+    dialog_frame: Option<(Arc<Surface>, [i32; 2])>,
+    move_cursor: Option<[i32; 2]>,
 }
 
 impl Graphics {
@@ -997,6 +1019,37 @@ impl Graphics {
             self.dirty = false;
         }
         Ok(())
+    }
+
+    pub(crate) fn show_movie_frame(&mut self, frame: Surface, rect: [i32; 4]) {
+        self.movie_frame = Some((Arc::new(frame), rect));
+        self.dirty = true;
+    }
+
+    pub(crate) fn hide_movie_frame(&mut self) {
+        self.dirty |= self.movie_frame.take().is_some();
+    }
+
+    pub(crate) fn move_movie_frame(&mut self, rect: [i32; 4]) {
+        if let Some((_, old)) = &mut self.movie_frame {
+            self.dirty |= *old != rect;
+            *old = rect;
+        }
+    }
+
+    pub(crate) fn set_move_cursor(&mut self, position: Option<[i32; 2]>) {
+        let position = position.filter(|&[x, y]| x >= 0 && y >= 0);
+        self.dirty |= self.move_cursor != position;
+        self.move_cursor = position;
+    }
+
+    pub(crate) fn show_dialog_frame(&mut self, frame: Arc<Surface>, position: [i32; 2]) {
+        self.dialog_frame = Some((frame, position));
+        self.dirty = true;
+    }
+
+    pub(crate) fn hide_dialog_frame(&mut self) {
+        self.dirty |= self.dialog_frame.take().is_some();
     }
 
     pub fn set_background_color(
@@ -1601,6 +1654,33 @@ impl Graphics {
         Ok(bitmap_id)
     }
 
+    pub(crate) fn rectangle_texture(
+        &mut self,
+        size: [u32; 2],
+        position: [i32; 2],
+        color: [u8; 4],
+    ) -> io::Result<i32> {
+        let [width, height] = size;
+        let mut pixels = Surface::empty(width, height)?;
+        for pixel in pixels.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color);
+        }
+        let region = pixels.full_region();
+        self.insert_texture(Texture {
+            group: self.texture_group,
+            source: None,
+            pixels: Arc::new(pixels),
+            region,
+            source_offset: [0, 0],
+            sampling: 0,
+            stretch: None,
+            position,
+            blend: 2,
+            opacity: 255,
+            visible: true,
+        })
+    }
+
     pub fn texture_from_surface(
         &mut self,
         source: i32,
@@ -2075,9 +2155,9 @@ impl Graphics {
         Ok(Some(Arc::new(skin)))
     }
 
-    pub(crate) fn button_color_key(&mut self, id: i32, [x, y]: [i32; 2]) {
+    pub(crate) fn button_color_key(&mut self, id: i32, [x, y]: [i32; 2]) -> bool {
         let Some(surface) = self.surfaces.get_mut(&id) else {
-            return;
+            return false;
         };
         let key: [u8; 3] = if y >= 0 && (x as u32) < surface.width && (y as u32) < surface.height {
             let offset = (y as usize * surface.width as usize + x as usize) * 4;
@@ -2086,7 +2166,7 @@ impl Graphics {
             let [blue, green, red, _] = x.to_le_bytes();
             [red, green, blue]
         } else {
-            return;
+            return false;
         };
         for pixel in Arc::make_mut(surface).pixels.chunks_exact_mut(4) {
             if pixel[..3] == key {
@@ -2094,6 +2174,7 @@ impl Graphics {
             }
         }
         self.surface_changed(id);
+        true
     }
 
     pub(crate) fn flip_bitmap(
@@ -2204,6 +2285,66 @@ impl Graphics {
             })
             .unwrap_or(false),
         )
+    }
+
+    pub(crate) fn set_bitmap_alpha(
+        &mut self,
+        id: i32,
+        level: u16,
+        region: Option<[i32; 4]>,
+    ) -> i32 {
+        if level > 511 {
+            return 0;
+        }
+        let bias = level.saturating_sub(256);
+        let gain = if level < 256 { level } else { 256 - bias };
+        i32::from(
+            self.transform_colors(id, region, |pixel| {
+                pixel[3] = (bias + (u16::from(pixel[3]) * gain >> 8)) as u8;
+            })
+            .unwrap_or(false),
+        )
+    }
+
+    pub(crate) fn copy_bitmap_alpha(
+        &mut self,
+        target: i32,
+        source: i32,
+        position: [i32; 2],
+        region: Option<[i32; 4]>,
+    ) -> i32 {
+        let Some(mask) = self.surfaces.get(&source).cloned() else {
+            return -1;
+        };
+        let Some(indices) = &mask.indices else {
+            return 2;
+        };
+        let Ok([left, top, right, bottom]) =
+            region.map_or_else(|| Ok(mask.full_region()), |rect| mask.clamped_region(rect))
+        else {
+            return 0;
+        };
+        let Some((surface_id, surface)) = self.bitmap_mut(target) else {
+            return -1;
+        };
+        let surface = Arc::make_mut(surface);
+        for row in top..bottom {
+            let y = position[1].saturating_add(row - top);
+            if !(0..surface.height as i32).contains(&y) {
+                continue;
+            }
+            for col in left..right {
+                let x = position[0].saturating_add(col - left);
+                if (0..surface.width as i32).contains(&x) {
+                    let source = row as usize * mask.width as usize + col as usize;
+                    let dest = y as usize * surface.width as usize + x as usize;
+                    surface.pixels[dest * 4 + 3] = indices[source];
+                }
+            }
+        }
+        self.surface_changed(surface_id);
+        self.dirty |= self.layers.contains_key(&target);
+        0
     }
 
     pub(crate) fn adjust_bitmap_colors(
@@ -2464,7 +2605,7 @@ impl Graphics {
                 .get(id)
                 .ok_or_else(|| invalid("missing shaped Lucifen glyph"))?;
             for ([dx, dy], color, gradient) in layers.into_iter().flatten() {
-                surface.paint_glyph(bitmap, [x + dx, y + dy], color, gradient, font.italic);
+                surface.paint_glyph(bitmap, [x + dx, y + dy], color, gradient, font);
             }
         }
         self.surface_changed(target);
@@ -2473,6 +2614,15 @@ impl Graphics {
 
     fn present(&mut self) -> io::Result<()> {
         let target = self.display;
+        if let Some((movie, rect)) = &self.movie_frame
+            && self.dialog_frame.is_none()
+            && self.move_cursor.is_none()
+            && *rect == movie.full_region()
+            && *rect == self.surface(target)?.full_region()
+        {
+            self.presented = Some(Arc::clone(movie));
+            return Ok(());
+        }
         let mut frame = if let Some(effect) = self.transitions.get(&target) {
             let (source, mut frame) = match effect.mode {
                 0 => (
@@ -2509,6 +2659,45 @@ impl Graphics {
         };
         self.presented_scene = Some((target, frame.clone()));
         self.draw_layers(&mut frame, target, 0, 0, true)?;
+        if let Some((image, [left, top, right, bottom])) = &self.movie_frame {
+            draw_stretched_texture(
+                image,
+                Arc::make_mut(&mut frame),
+                image.full_region().map(i64::from),
+                [*left, *top],
+                [right.saturating_sub(*left), bottom.saturating_sub(*top)],
+                255,
+                true,
+            );
+        }
+        if let Some((dialog, [x, y])) = &self.dialog_frame {
+            Arc::make_mut(&mut frame).composite(dialog, *x, *y, 255);
+        }
+        if let Some([x, y]) = self.move_cursor {
+            let output = Arc::make_mut(&mut frame);
+            for [dx, dy, color] in [
+                [0, -5, 240],
+                [3, -3, 220],
+                [5, 0, 190],
+                [3, 3, 155],
+                [0, 5, 125],
+                [-3, 3, 95],
+                [-5, 0, 65],
+                [-3, -3, 35],
+            ] {
+                let x = x.saturating_add(dx) as u32;
+                let y = y.saturating_add(dy) as u32;
+                if x < output.width && y < output.height {
+                    let start = ((y * output.width + x) * 4) as usize;
+                    output.pixels[start..start + 4].copy_from_slice(&[
+                        color as u8,
+                        color as u8,
+                        color as u8,
+                        255,
+                    ]);
+                }
+            }
+        }
         if self.transitions.contains_key(&target)
             && let Some(buffer) = self.transition_buffers.get(&target)
             && let Some(surface) = self.surfaces.get_mut(buffer)
@@ -3384,13 +3573,13 @@ impl Surface {
         [x, y]: [i64; 2],
         color: [u8; 3],
         gradient: Option<[[u8; 3]; 2]>,
-        italic: bool,
+        font: &crate::text::Font,
     ) {
         let top = (-y).max(0);
         let bottom = (i64::from(self.height) - y).min(i64::from(bitmap.height));
         for row in top..bottom {
             let remaining = i64::from(bitmap.height) - row;
-            let x = x + if italic { remaining / 4 } else { 0 };
+            let x = x + if font.italic { remaining / 4 } else { 0 };
             let left = (-x).max(0);
             let right = (i64::from(self.width) - x).min(i64::from(bitmap.width));
             if right <= left {
@@ -3413,6 +3602,13 @@ impl Surface {
                         })
                     });
                     for (pixel, &coverage) in target.iter_mut().zip(&source[start..start + count]) {
+                        let coverage = if font.antialias {
+                            coverage
+                        } else if coverage >= 128 {
+                            255
+                        } else {
+                            0
+                        };
                         mix_text(pixel, [r, g, b, coverage]);
                     }
                 }

@@ -12,6 +12,10 @@ translated text already repacked into the matching `.LPK` archives. Changing the
 encoding does not make the core load loose `SCRIPT_CHS` files or Windows patch
 DLLs. Games and translation data are not distributed with the core.
 
+For editions that request original installation media, set the advanced
+`media_root` option to the root of the mounted disc or media directory.
+Lucifen resolves the game's marker and setup paths inside that directory.
+
 Use a private writable game copy when testing. Save and load from the game's
 own menu, not a Manager save-state command. The save directory comes from
 `LL_APP.SYS`; for save mode 2 the core writes to `.shinki/lucifen/saves` beneath
@@ -22,6 +26,10 @@ audio device, leave through the game's own Quit control, and confirm that audio
 stops and Manager can reopen the game.
 
 Source builds use the two Noto Sans TrueType fonts included in `Assets/Fonts`.
+Movie decoding uses ShinkiEMU's shared FFmpeg dependency. Audio goes through
+the same mixer and device as game audio. The extended preferences page applies
+the display, pointer, frame-skipping, and movie options available to the
+portable runtime.
 
 The ARM64 OpenHarmony HAP includes Lucifen as a separate dynamic core. It uses
 the same CPU frames and OFL Noto Sans fonts and plays the native 48 kHz stereo

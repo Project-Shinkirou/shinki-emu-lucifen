@@ -1,3 +1,4 @@
+mod cci;
 mod elg;
 mod lag;
 mod lgm;
@@ -7,11 +8,12 @@ mod sob;
 mod user;
 
 pub use lpk::{Archive, CHUNK, Entry, Replacements, SCRIPT_ARCHIVE, has_script_index, member_key};
+pub use cci::{ConfigChoice, read_config_choices};
 pub use save::{SaveSlot, SaveSlotPreview, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
 pub use sob::{Bootstrap, ModuleKind, Relocation, Sob};
 
 pub use elg::{ElgImage, decode_elg};
-pub use lag::{AnimationFrame, Lag};
+pub use lag::{AnimationFrame, Lad, Lag};
 pub use lgm::{LayoutControl, Lgm};
 
 pub use user::{UserVariables, Variable};

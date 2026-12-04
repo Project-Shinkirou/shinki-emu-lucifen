@@ -36,6 +36,7 @@ impl Mounted {
 
 pub struct GameAssets {
     catalog: BTreeMap<String, PathBuf>,
+    media_catalog: BTreeMap<String, PathBuf>,
     declared_keys: Bootstrap,
     archives: BTreeMap<String, Mounted>,
 }
@@ -74,9 +75,35 @@ impl GameAssets {
         let declared_keys = Sob::parse(&bytes)?.archive_keys()?;
         Ok(Self {
             catalog,
+            media_catalog: BTreeMap::new(),
             declared_keys,
             archives: BTreeMap::from([("script".to_owned(), script)]),
         })
+    }
+
+    pub(crate) fn select_media(&mut self, directory: &Path) -> io::Result<()> {
+        let mut catalog = BTreeMap::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.to_ascii_lowercase().ends_with(".lpk") {
+                continue;
+            }
+            let name = member_key(&name)?;
+            if catalog.insert(name, entry.path()).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ambiguous Lucifen media archive",
+                ));
+            }
+        }
+        self.media_catalog = catalog;
+        Ok(())
     }
 
     pub fn mount(&mut self, name: &str, key: Option<(u32, u32)>) -> io::Result<()> {
@@ -89,7 +116,11 @@ impl GameAssets {
         {
             return Ok(());
         }
-        let path = self.catalog.get(&name).ok_or_else(|| missing(&name))?;
+        let path = self
+            .catalog
+            .get(&name)
+            .or_else(|| self.media_catalog.get(&name))
+            .ok_or_else(|| missing(&name))?;
         let archive = Mounted::open(File::open(path)?, &name, key)?;
         self.archives.insert(bank.to_owned(), archive);
         Ok(())

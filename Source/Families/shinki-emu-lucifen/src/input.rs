@@ -21,6 +21,8 @@ pub(crate) struct Input {
     key_edges: [bool; 256],
     buttons: [bool; 3],
     button_edges: [bool; 3],
+    wheel: i32,
+    text: String,
     primary: PrimaryGesture,
     pub(crate) pointer: [i32; 2],
     pub(crate) target: Option<i32>,
@@ -37,6 +39,8 @@ impl Default for Input {
             key_edges: [false; 256],
             buttons: [false; 3],
             button_edges: [false; 3],
+            wheel: 0,
+            text: String::new(),
             primary: PrimaryGesture::Idle,
             pointer: [-1; 2],
             target: None,
@@ -72,6 +76,14 @@ impl Input {
                 }
             }
             RuntimeEvent::PointerMove { x, y } => self.pointer = [x as i32, y as i32],
+            RuntimeEvent::Wheel { delta_y, .. } => {
+                self.wheel = self.wheel.saturating_add((delta_y * 120.0).round() as i32);
+            }
+            RuntimeEvent::TextInput { text } => {
+                if self.text.len().saturating_add(text.len()) <= 4096 {
+                    self.text.push_str(&text);
+                }
+            }
             RuntimeEvent::PointerButton { button, state } => {
                 let index = match button {
                     PointerButton::Primary => 0,
@@ -118,6 +130,8 @@ impl Input {
     pub(crate) fn next_tick(&mut self) {
         self.key_edges.fill(false);
         self.button_edges.fill(false);
+        self.wheel = 0;
+        self.text.clear();
         if matches!(
             self.primary,
             PrimaryGesture::Press(_) | PrimaryGesture::Click(..)
@@ -149,6 +163,14 @@ impl Input {
             &self.buttons
         };
         buttons.get(button).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn wheel(&self) -> i32 {
+        self.wheel
+    }
+
+    pub(crate) fn take_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
     }
 
     pub(crate) fn edge_direction(&self, width: u32, height: u32) -> i32 {

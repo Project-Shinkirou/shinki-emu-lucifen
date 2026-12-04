@@ -158,8 +158,12 @@ pub(crate) struct Animations {
 
 impl Animations {
     pub(crate) fn insert(&mut self, id: i32, data: Vec<u8>) -> io::Result<()> {
-        self.clips.insert(id, Lag::parse(data)?);
+        self.insert_clip(id, Lag::parse(data)?);
         Ok(())
+    }
+
+    pub(crate) fn insert_clip(&mut self, id: i32, clip: Lag) {
+        self.clips.insert(id, clip);
     }
 
     pub(crate) fn remove(&mut self, id: i32, gfx: &mut Graphics) -> bool {
