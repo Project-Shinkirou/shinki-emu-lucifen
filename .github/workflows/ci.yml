@@ -48,12 +48,22 @@ jobs:
     if: >-
       !cancelled() && (needs.release-inputs.result == 'success' ||
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
-    name: x86_64-pc-windows-msvc
-    runs-on: windows-2022
+    name: ${{ matrix.target }}
+    runs-on: >-
+      ${{ case(matrix.target == 'aarch64-apple-darwin', 'macos-15',
+        matrix.target == 'x86_64-apple-darwin', 'macos-15-intel', 'windows-2022') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep tag pushes and publish.targets Windows-only until both Mac rows pass native acceptance.
+        target: >-
+          ${{ fromJSON(case(github.event_name == 'push' && github.ref_type == 'tag',
+            '["x86_64-pc-windows-msvc"]',
+            '["x86_64-pc-windows-msvc","aarch64-apple-darwin","x86_64-apple-darwin"]')) }}
     env:
       CARGO_INCREMENTAL: '0'
       COREKIT_REF: ed344e07b3e4a29cbaca168a135050327300060a
-      TARGET: x86_64-pc-windows-msvc
+      TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
       CORE_PRODUCER: shinki-emu-lucifen
@@ -90,15 +100,29 @@ jobs:
           "CORE_BUILD_INPUT=$build" >> $env:GITHUB_ENV
           "CORE_ARTIFACT=$(Join-Path $root 'artifact')" >> $env:GITHUB_ENV
       - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
         with:
           arch: x64
       - name: Expose the selected MSVC redistributables to the closure resolver
+        if: runner.os == 'Windows'
         run: |
           if (-not $env:VCToolsRedistDir -or
               -not (Test-Path -LiteralPath (Join-Path $env:VCToolsRedistDir 'x64') -PathType Container)) {
             throw 'The x64 MSVC developer environment did not provide a redistributable directory.'
           }
           "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
+      - name: Prepare native macOS build tools
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          xcrun --sdk macosx --show-sdk-path
+          rustup target add "$TARGET"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          brew install autoconf automake libtool pkgconf yasm
+          if [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            brew install nasm
+          fi
+          printf 'MACOSX_DEPLOYMENT_TARGET=13.0\n' >> "$GITHUB_ENV"
       - run: cargo build --locked --workspace --target $env:TARGET
       - run: cargo test --locked --workspace --target $env:TARGET
       - name: Build the exact release cdylib and record Cargo outputs
@@ -114,6 +138,14 @@ jobs:
           --library-package $env:CORE_LIBRARY_PACKAGE --plugin-id $env:CORE_PLUGIN
           --target $env:TARGET --mode standalone
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
+      - name: Require a self-contained macOS runtime closure
+        if: runner.os == 'macOS'
+        run: |
+          # CoreKit's macOS triplets link FFmpeg statically. Do not stage an accidental host dylib.
+          $closure = Get-Content -Raw -LiteralPath "$env:CORE_BUILD_INPUT/closure.json" | ConvertFrom-Json
+          if ($closure.runtime.Count -ne 0) {
+            throw "Unexpected macOS runtime dylibs: $($closure.runtime.dest -join ', ')"
+          }
       - name: Stage the reported core and its manifest
         run: >
           python -B ../CoreKit/tools/core-ci/stage_core.py
