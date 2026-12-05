@@ -31,6 +31,13 @@ the same mixer and device as game audio. The extended preferences page applies
 the display, pointer, frame-skipping, and movie options available to the
 portable runtime.
 
+Manager can request an internal render size while Lucifen keeps the game's
+logical coordinates. The core fits the original aspect ratio inside the
+requested raster. Enable **Hardware compositing** on supported targets to
+draw the game layers through the ShinkiEMU GPU scene service or the SDK's
+native offscreen GPU backend. Native pixel effects and the game's bitmap
+operations still use the CPU. OpenHarmony provides the adjustable CPU output.
+
 The ARM64 OpenHarmony HAP includes Lucifen as a separate dynamic core. It uses
 the same CPU frames and OFL Noto Sans fonts and plays the native 48 kHz stereo
 mix through OHAudio. The diagnostic null device remains a non-OpenHarmony option.

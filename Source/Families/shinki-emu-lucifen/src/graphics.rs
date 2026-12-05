@@ -7,8 +7,22 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod presentation;
+pub(crate) use presentation::OutputRequest;
+use presentation::{Presentation, SceneSnapshot};
+
 const MAX_PIXELS: u64 = 16_777_216;
 const MAX_SURFACE_BYTES: usize = 256 * 1024 * 1024;
+const MOVE_CURSOR_DOTS: [[i32; 3]; 8] = [
+    [0, -5, 240],
+    [3, -3, 220],
+    [5, 0, 190],
+    [3, 3, 155],
+    [0, 5, 125],
+    [-3, 3, 95],
+    [-5, 0, 65],
+    [-3, -3, 35],
+];
 
 #[derive(Clone, Copy)]
 pub(crate) enum BitmapBlend {
@@ -849,8 +863,9 @@ pub struct Graphics {
     transition_buffers: BTreeMap<i32, i32>,
     transitions: BTreeMap<i32, Transition>,
     dirty: bool,
-    presented_scene: Option<(i32, Arc<Surface>)>,
+    presented_scene: Option<(i32, SceneSnapshot)>,
     presented: Option<Arc<Surface>>,
+    presentation: Option<Presentation>,
     movie_frame: Option<(Arc<Surface>, [i32; 4])>,
     dialog_frame: Option<(Arc<Surface>, [i32; 2])>,
     move_cursor: Option<[i32; 2]>,
@@ -2613,6 +2628,13 @@ impl Graphics {
     }
 
     fn present(&mut self) -> io::Result<()> {
+        if self.presentation.is_some() {
+            return self.present_at_output_extent();
+        }
+        self.present_native()
+    }
+
+    fn present_native(&mut self) -> io::Result<()> {
         let target = self.display;
         if let Some((movie, rect)) = &self.movie_frame
             && self.dialog_frame.is_none()
@@ -2657,7 +2679,7 @@ impl Graphics {
         } else {
             self.render_scene(target, 0, 0, false)?
         };
-        self.presented_scene = Some((target, frame.clone()));
+        self.presented_scene = Some((target, SceneSnapshot::Bitmap(frame.clone())));
         self.draw_layers(&mut frame, target, 0, 0, true)?;
         if let Some((image, [left, top, right, bottom])) = &self.movie_frame {
             draw_stretched_texture(
@@ -2675,16 +2697,7 @@ impl Graphics {
         }
         if let Some([x, y]) = self.move_cursor {
             let output = Arc::make_mut(&mut frame);
-            for [dx, dy, color] in [
-                [0, -5, 240],
-                [3, -3, 220],
-                [5, 0, 190],
-                [3, 3, 155],
-                [0, 5, 125],
-                [-3, 3, 95],
-                [-5, 0, 65],
-                [-3, -3, 35],
-            ] {
+            for [dx, dy, color] in MOVE_CURSOR_DOTS {
                 let x = x.saturating_add(dx) as u32;
                 let y = y.saturating_add(dy) as u32;
                 if x < output.width && y < output.height {
@@ -2747,7 +2760,7 @@ impl Graphics {
         };
         let from = if effect.mode == 0 {
             Some(match &self.presented_scene {
-                Some((id, frame)) if *id == target => frame.clone(),
+                Some((id, scene)) if *id == target => scene.native_bitmap(),
                 _ => self.surface(target)?.clone(),
             })
         } else {
@@ -3054,6 +3067,19 @@ impl Graphics {
         group: i32,
         overlay: bool,
     ) -> io::Result<()> {
+        self.for_each_layer(target, filter, group, overlay, |texture, image, offset| {
+            texture.draw(image, Arc::make_mut(frame), offset);
+        })
+    }
+
+    fn for_each_layer(
+        &self,
+        target: i32,
+        filter: u8,
+        group: i32,
+        overlay: bool,
+        mut draw: impl FnMut(&Texture, &Arc<Surface>, [i32; 2]),
+    ) -> io::Result<()> {
         if self.hidden_passes.get(&target).is_some_and(|hidden| {
             if overlay {
                 hidden.overlay
@@ -3095,13 +3121,21 @@ impl Graphics {
                     "unsupported Lucifen scene blending mode",
                 ));
             }
-            texture.draw(self.texture_image(texture), Arc::make_mut(frame), offset);
+            draw(texture, self.texture_image(texture), offset);
         }
         Ok(())
     }
 
     pub fn presented(&self) -> Option<&Arc<Surface>> {
         self.presented.as_ref()
+    }
+
+    pub(crate) fn has_presented(&self) -> bool {
+        self.presented.is_some()
+            || self
+                .presentation
+                .as_ref()
+                .is_some_and(Presentation::has_submitted)
     }
 
     pub(crate) fn save_thumbnail_source(
@@ -3113,10 +3147,10 @@ impl Graphics {
             return Ok(None);
         }
         if !redraw
-            && let Some((id, frame)) = &self.presented_scene
+            && let Some((id, scene)) = &self.presented_scene
             && *id == target
         {
-            return Ok(Some(frame.clone()));
+            return Ok(Some(scene.native_bitmap()));
         }
         self.render_scene(target, 0, 0, false).map(Some)
     }
@@ -3369,7 +3403,27 @@ fn draw_stretched_texture(
     opacity: u8,
     filtered: bool,
 ) {
-    if size[0] <= 0 || size[1] <= 0 || opacity == 0 {
+    draw_scaled_texture(
+        source,
+        target,
+        region,
+        position,
+        size,
+        Some(opacity),
+        filtered,
+    );
+}
+
+fn draw_scaled_texture(
+    source: &Surface,
+    target: &mut Surface,
+    region: [i64; 4],
+    position: [i32; 2],
+    size: [i32; 2],
+    opacity: Option<u8>,
+    filtered: bool,
+) {
+    if size[0] <= 0 || size[1] <= 0 || opacity == Some(0) {
         return;
     }
     let target_extent = [i64::from(target.width), i64::from(target.height)];
@@ -3418,7 +3472,12 @@ fn draw_stretched_texture(
             };
             let rgba = interpolate_pixel(source, horizontal, vertical);
             let offset = start + x * 4;
-            mix(&mut target.pixels[offset..offset + 4], rgba, opacity);
+            let target = &mut target.pixels[offset..offset + 4];
+            if let Some(opacity) = opacity {
+                mix(target, rgba, opacity);
+            } else {
+                target.copy_from_slice(&rgba);
+            }
         }
     }
 }

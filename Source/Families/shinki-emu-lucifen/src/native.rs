@@ -1,4 +1,4 @@
-use crate::{Host, Step, Surface, sound::AudioControl};
+use crate::{Host, Step, Surface, graphics::OutputRequest, sound::AudioControl};
 use serde::Deserialize;
 use shinki_emu_abi as abi;
 use shinki_emu_lucifen_formats::{FORMAT_ID, Sob};
@@ -26,6 +26,8 @@ const FORMATS: &[abi::Bytes] = &[abi::Bytes::from_static(FORMAT_ID.as_bytes())];
 const TEXT_ENCODING: &str = "text_encoding";
 const MEDIA_ROOT: &str = "media_root";
 #[cfg(not(target_env = "ohos"))]
+const HARDWARE_COMPOSITING: &str = "hardware_compositing";
+#[cfg(not(target_env = "ohos"))]
 const HEADLESS_AUDIO_DEVICE: &str = "headless_audio_device";
 #[cfg(not(target_env = "ohos"))]
 const NULL_AUDIO_DEVICE: &str = "nullaudiodevice";
@@ -39,7 +41,24 @@ const AUDIO_DEVICE_LABELS: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"Native audio"),
     abi::Bytes::from_static(b"Clocked null audio (test only)"),
 ];
-const CAPABILITIES: u64 = abi::CAP_CPU_SURFACE | abi::CAP_NATIVE_EMBEDDED_TEXT;
+const CAPABILITIES: u64 =
+    abi::CAP_CPU_SURFACE | abi::CAP_NATIVE_EMBEDDED_TEXT | abi::CAP_RENDER_EXTENT;
+const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {
+    min: abi::Extent {
+        width: 64,
+        height: 64,
+    },
+    max: abi::Extent {
+        width: 4096,
+        height: 4096,
+    },
+    default: abi::Extent {
+        width: 0,
+        height: 0,
+    },
+    flags: abi::RENDER_PRESERVE_ASPECT,
+    reserved: 0,
+};
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 const CONFIGURATION: &[abi::ConfigField] = &[
@@ -95,6 +114,31 @@ const CONFIGURATION: &[abi::ConfigField] = &[
     },
     #[cfg(not(target_env = "ohos"))]
     abi::ConfigField {
+        id: abi::Bytes::from_static(HARDWARE_COMPOSITING.as_bytes()),
+        label: abi::Bytes::from_static(b"Hardware compositing"),
+        group: abi::Bytes::from_static(b"Graphics"),
+        default_value: abi::ConfigValue {
+            kind: abi::VALUE_BOOL,
+            reserved: 0,
+            integer: 0,
+            number: 0.0,
+            text: abi::Bytes::EMPTY,
+        },
+        integer_min: 0,
+        integer_max: 0,
+        number_min: 0.0,
+        number_max: 0.0,
+        max_bytes: 0,
+        flags: 0,
+        choices: std::ptr::null(),
+        choice_count: 0,
+        description: abi::Bytes::from_static(b"Composite normal scenes on the GPU. Native effects retain their original pixel rules."),
+        choice_labels: std::ptr::null(),
+        step: 0.0,
+        unit: abi::Bytes::EMPTY,
+    },
+    #[cfg(not(target_env = "ohos"))]
+    abi::ConfigField {
         id: abi::Bytes::from_static(HEADLESS_AUDIO_DEVICE.as_bytes()),
         label: abi::Bytes::from_static(b"Headless audio device"),
         group: abi::Bytes::from_static(b"Diagnostics"),
@@ -137,7 +181,7 @@ fn descriptor() -> abi::Descriptor {
         configuration_count: CONFIGURATION.len(),
         display_name: abi::Bytes::from_static(b"Shinki Lucifen"),
         family_name: abi::Bytes::from_static(b"Lucifen"),
-        render: abi::RenderExtentSupport::default(),
+        render: RENDER,
     }
 }
 
@@ -331,17 +375,16 @@ struct Published {
     time_ns: u64,
 }
 
-fn surface_info(width: u32, height: u32) -> abi::SurfaceInfo {
-    let extent = abi::Extent { width, height };
+fn surface_info(logical: abi::Extent, raster: abi::Extent) -> abi::SurfaceInfo {
     abi::SurfaceInfo {
         kind: abi::SURFACE_CPU,
         pixel_format: abi::PIXEL_RGBA8,
         color: abi::COLOR_SRGB,
         alpha: abi::ALPHA_IGNORED,
         rows: abi::ROWS_TOP_DOWN,
-        logical: extent,
-        raster: extent,
-        stride: u64::from(extent.width) * 4,
+        logical,
+        raster,
+        stride: u64::from(raster.width) * 4,
     }
 }
 
@@ -387,7 +430,7 @@ unsafe fn borrow_session<'a>(session: abi::Session) -> Result<&'a Session, Nativ
 }
 
 unsafe extern "C" fn open(
-    request: *const abi::OpenRequest,
+    raw_request: *const abi::OpenRequest,
     output: *mut abi::OpenResult,
     error: *mut abi::Error,
 ) -> abi::Status {
@@ -396,7 +439,8 @@ unsafe extern "C" fn open(
     }
     boundary(error, || {
         initialized()?;
-        let request = unsafe { request.as_ref() }.ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
+        let request =
+            unsafe { raw_request.as_ref() }.ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
         if output.is_null()
             || !request.header.accepts::<abi::OpenRequest>()
             || !request.host.header.accepts::<abi::HostServices>()
@@ -405,7 +449,7 @@ unsafe extern "C" fn open(
         {
             return Err(failure(abi::INVALID_ARGUMENT));
         }
-        abi::RenderExtentSupport::default()
+        RENDER
             .validate_request(CAPABILITIES, request.render_extent)
             .map_err(failure)?;
         let configuration =
@@ -414,12 +458,16 @@ unsafe extern "C" fn open(
         let mut media = None;
         #[cfg(not(target_env = "ohos"))]
         let mut null_audio = false;
+        #[cfg(not(target_env = "ohos"))]
+        let mut hardware = false;
         for entry in configuration {
             match (entry.id.as_str(), entry.value) {
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
                 (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
                     media = Some(PathBuf::from(value));
                 }
+                #[cfg(not(target_env = "ohos"))]
+                (HARDWARE_COMPOSITING, ConfigValue::Bool(value)) => hardware = value,
                 #[cfg(not(target_env = "ohos"))]
                 (HEADLESS_AUDIO_DEVICE, ConfigValue::Enum(device)) => {
                     null_audio = device == NULL_AUDIO_DEVICE;
@@ -442,6 +490,16 @@ unsafe extern "C" fn open(
             audio
         };
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
+        let output_request = OutputRequest {
+            extent: request.render_extent,
+            #[cfg(not(target_env = "ohos"))]
+            gpu: hardware
+                .then(|| unsafe {
+                    shinki_emu_sdk::gpu_scene::GpuSceneHost::from_request(raw_request)
+                })
+                .transpose()
+                .map_err(failure)?,
+        };
         let shared = Arc::new(Shared {
             services: Arc::new(ServiceContext {
                 session: request.session_epoch,
@@ -475,6 +533,7 @@ unsafe extern "C" fn open(
                         &root,
                         encoding.as_deref().unwrap_or("cp932"),
                         media,
+                        output_request,
                         &worker_state,
                         &ready,
                         receiver,
@@ -524,6 +583,7 @@ fn run(
     root: &Path,
     encoding: &str,
     media: Option<PathBuf>,
+    output_request: OutputRequest,
     shared: &Shared,
     ready: &SyncSender<Result<abi::SurfaceInfo, NativeFailure>>,
     commands: Receiver<Command>,
@@ -534,7 +594,10 @@ fn run(
     host.configure_window(Arc::clone(&shared.services));
     host.configure_media(media);
     let (width, height) = host.display_size();
-    let info = surface_info(width, height);
+    let raster = host
+        .configure_output(output_request)
+        .map_err(runtime_error)?;
+    let info = surface_info(abi::Extent { width, height }, raster);
     info.validate().map_err(failure)?;
     shared
         .surface
@@ -587,12 +650,7 @@ fn run(
                     Step::BudgetExhausted => {}
                     Step::Yield => break,
                     Step::Finished => {
-                        if shared
-                            .published
-                            .lock()
-                            .map_err(|_| failure(abi::PANICKED))?
-                            .is_none()
-                        {
+                        if !host.graphics().has_presented() {
                             return Err(NativeFailure::new(
                                 abi::CORE_ERROR,
                                 "SHINKI_EMU_LUCIFEN_NO_FRAME",

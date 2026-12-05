@@ -328,6 +328,13 @@ impl Host {
         &self.graphics
     }
 
+    pub(crate) fn configure_output(
+        &mut self,
+        request: crate::graphics::OutputRequest,
+    ) -> io::Result<shinki_emu_abi::Extent> {
+        self.graphics.configure_output(request)
+    }
+
     fn call(&mut self, call: NativeCall) -> io::Result<Option<Word>> {
         let result = match call.function {
             // Lucifen's environment query reports whether the alpha drawing

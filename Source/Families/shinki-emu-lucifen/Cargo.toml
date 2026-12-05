@@ -24,7 +24,9 @@ shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
 shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video-ffmpeg"] }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
-shinki-emu-sdk = { workspace = true, features = ["device-audio"] }
+roukaku-byte-source.workspace = true
+roukaku-platform.workspace = true
+shinki-emu-sdk = { workspace = true, features = ["device-audio", "gpu-render", "image"] }
 
 [build-dependencies]
 shinki-emu-build.workspace = true
