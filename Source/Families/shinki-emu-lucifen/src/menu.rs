@@ -6,7 +6,10 @@ use std::{
 
 use shinki_emu_lucifen_formats::{Lgm, member_key};
 
-use crate::{GameAssets, Graphics, Surface, Word, graphics::BitmapTarget, input::Input};
+use crate::{
+    GameAssets, Graphics, Surface, Word, dialogue::MessageReveal, graphics::BitmapTarget,
+    input::Input,
+};
 
 pub(crate) struct MenuControl {
     pub(crate) handle: i32,
@@ -178,6 +181,7 @@ struct ScrollControl {
     history_toggle: Option<i32>,
     message_active: bool,
     automatic_message: bool,
+    reveal: Option<MessageReveal>,
     caret: [i32; 2],
     line_height: i32,
     enabled: bool,
@@ -776,6 +780,7 @@ impl Menu {
                     history_toggle: None,
                     message_active: false,
                     automatic_message: false,
+                    reveal: None,
                     caret: [8, 8],
                     line_height: 0,
                     enabled: true,
@@ -806,6 +811,49 @@ impl Menu {
         self.scroll_controls
             .get(&handle)
             .is_some_and(|control| control.message_active)
+    }
+
+    pub(crate) fn set_message_reveal(&mut self, handle: i32, reveal: Option<MessageReveal>) {
+        if let Some(control) = self.scroll_controls.get_mut(&handle) {
+            control.reveal = reveal;
+        }
+    }
+
+    pub(crate) fn message_state(&self, handle: i32) -> i32 {
+        self.scroll_controls.get(&handle).map_or(0, |control| {
+            control.reveal.as_ref().map_or(
+                if control.message_active { 3 } else { 0 },
+                MessageReveal::state,
+            )
+        })
+    }
+
+    pub(crate) fn tick_messages(
+        &mut self,
+        now: u32,
+        confirm: bool,
+        skip: bool,
+        skip_read_only: bool,
+    ) -> Vec<(i32, String)> {
+        self.scroll_controls
+            .iter_mut()
+            .filter_map(|(&handle, control)| {
+                let text = control
+                    .reveal
+                    .as_mut()?
+                    .tick(now, confirm, skip, skip_read_only)?;
+                Some((handle, text.to_owned()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn control_message(&mut self, handle: i32, mode: u8, now: u32) -> Option<String> {
+        self.scroll_controls
+            .get_mut(&handle)?
+            .reveal
+            .as_mut()?
+            .control(mode, now)
+            .map(str::to_owned)
     }
 
     pub(crate) fn message_automatic(&self, handle: i32) -> bool {
@@ -857,6 +905,7 @@ impl Menu {
         control.caret = [left, top];
         control.message_active = false;
         control.automatic_message = false;
+        control.reveal = None;
         Self::restore_scroll_bitmap(control, graphics);
         if let Some((companion, _)) = control.companion {
             graphics.show_texture(companion, false);

@@ -405,6 +405,9 @@ impl AppConfig {
         ] {
             data[offset] = value;
         }
+        // Original 32-bit defaults for the automatic dialogue delay and movie volume.
+        data[28..32].copy_from_slice(&1000i32.to_le_bytes());
+        data[148..152].copy_from_slice(&256i32.to_le_bytes());
         let mut extra = Vec::new();
         if let Some(file) = read_configuration(&saves.join("APP_CFG.DAT"), 64 * 1024)? {
             let length = u32::from_le_bytes(*file.first_chunk().ok_or_else(config_error)?) as usize;
@@ -478,5 +481,26 @@ impl AppConfig {
             (8, 0..=3) => (159 + i, 1),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_options_use_original_movie_gain_and_dialogue_delay() {
+        let saves = tempfile::tempdir().unwrap();
+        let mut options = AppConfig::open(saves.path()).unwrap();
+        assert_eq!(options.get(6, 5), Some(256));
+        assert_eq!(options.get(1, 7), Some(1000));
+
+        options.set(6, 5, 0);
+        options.set(1, 7, 2400);
+        std::fs::write(saves.path().join("APP_CFG.DAT"), options.encode()).unwrap();
+
+        let restored = AppConfig::open(saves.path()).unwrap();
+        assert_eq!(restored.get(6, 5), Some(0));
+        assert_eq!(restored.get(1, 7), Some(2400));
     }
 }

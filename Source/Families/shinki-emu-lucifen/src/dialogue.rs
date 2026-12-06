@@ -1,6 +1,10 @@
 use crate::{Address, Vm, vm::displace};
 use encoding_rs::{Encoding, GBK};
-use std::{borrow::Cow, collections::BTreeSet, io};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, VecDeque},
+    io,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Destination {
@@ -223,18 +227,143 @@ impl Packet {
         }
         let body = &self.body[self.drawn..self.scanned];
         self.drawn = self.scanned;
-        let output = plain_text(body, encoding, false)?;
+        let output = plain_text(body, encoding, false, None)?;
         Ok(Some(
             encoding.decode_without_bom_handling(&output).0.into_owned(),
         ))
     }
 
     pub(crate) fn summary(&self, encoding: &'static Encoding) -> io::Result<Vec<u8>> {
-        plain_text(&self.body, encoding, true)
+        plain_text(&self.body, encoding, true, None)
     }
 
     pub(crate) fn message_text(&self, encoding: &'static Encoding) -> io::Result<Vec<u8>> {
-        plain_text(&self.body, encoding, false)
+        plain_text(&self.body, encoding, false, None)
+    }
+
+    pub(crate) fn reveal(
+        &self,
+        encoding: &'static Encoding,
+        now: u32,
+        delay_ms: u32,
+        immediate: bool,
+    ) -> io::Result<MessageReveal> {
+        let mut pauses = Vec::new();
+        let bytes = plain_text(&self.body, encoding, false, Some(&mut pauses))?;
+        let mut text = String::new();
+        let mut boundaries = VecDeque::new();
+        let mut start = 0;
+        for pause in pauses {
+            text.push_str(&encoding.decode_without_bom_handling(&bytes[start..pause]).0);
+            boundaries.push_back(text.len());
+            start = pause;
+        }
+        text.push_str(&encoding.decode_without_bom_handling(&bytes[start..]).0);
+        Ok(MessageReveal {
+            text,
+            pauses: boundaries,
+            visible: 0,
+            state: MessageState::Starting,
+            next_ms: now,
+            delay_ms,
+            immediate,
+            previously_seen: self.previously_seen,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(i32)]
+enum MessageState {
+    Starting = 0,
+    Revealing = 1,
+    Paused = 2,
+    Complete = 3,
+    Skipped = 4,
+}
+
+/// Progress reported through the original message-window state call.
+pub(crate) struct MessageReveal {
+    text: String,
+    pauses: VecDeque<usize>,
+    visible: usize,
+    state: MessageState,
+    next_ms: u32,
+    delay_ms: u32,
+    immediate: bool,
+    previously_seen: bool,
+}
+
+impl MessageReveal {
+    pub(crate) fn state(&self) -> i32 {
+        self.state as i32
+    }
+
+    pub(crate) fn tick(
+        &mut self,
+        now: u32,
+        confirm: bool,
+        skip: bool,
+        skip_read_only: bool,
+    ) -> Option<&str> {
+        let old = self.visible;
+        if matches!(self.state, MessageState::Complete | MessageState::Skipped) {
+            return None;
+        }
+        if skip && (!skip_read_only || self.previously_seen) {
+            self.finish(MessageState::Skipped);
+        } else if self.state == MessageState::Paused {
+            if confirm {
+                self.state = MessageState::Revealing;
+                self.next_ms = now;
+            }
+        } else if confirm && self.state == MessageState::Revealing {
+            self.reveal_next(true);
+        } else if (now.wrapping_sub(self.next_ms) as i32) >= 0 {
+            self.reveal_next(self.immediate);
+            self.next_ms = now.wrapping_add(self.delay_ms);
+        }
+        (self.visible != old).then(|| &self.text[..self.visible])
+    }
+
+    pub(crate) fn control(&mut self, mode: u8, now: u32) -> Option<&str> {
+        let old = self.visible;
+        match mode {
+            0 | 1 => self.reveal_next(true),
+            2 => self.finish(MessageState::Complete),
+            3 if self.state == MessageState::Paused => {
+                self.state = MessageState::Revealing;
+                self.next_ms = now;
+            }
+            _ => {}
+        }
+        (self.visible != old).then(|| &self.text[..self.visible])
+    }
+
+    fn reveal_next(&mut self, segment: bool) {
+        let end = self.pauses.front().copied().unwrap_or(self.text.len());
+        self.visible = if segment {
+            end
+        } else {
+            self.visible
+                + self.text[self.visible..end]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8)
+        };
+        self.state = if self.visible < end {
+            MessageState::Revealing
+        } else if self.pauses.pop_front().is_some() {
+            MessageState::Paused
+        } else {
+            MessageState::Complete
+        };
+    }
+
+    fn finish(&mut self, state: MessageState) {
+        self.visible = self.text.len();
+        self.pauses.clear();
+        self.state = state;
     }
 }
 
@@ -284,12 +413,23 @@ pub(crate) fn annotation(label: &[u8], flags: u8) -> io::Result<Vec<u8>> {
     Ok(record)
 }
 
-fn plain_text(mut body: &[u8], encoding: &'static Encoding, summary: bool) -> io::Result<Vec<u8>> {
+fn plain_text(
+    mut body: &[u8],
+    encoding: &'static Encoding,
+    summary: bool,
+    mut pauses: Option<&mut Vec<usize>>,
+) -> io::Result<Vec<u8>> {
     let mut output = Vec::with_capacity(body.len());
     while let Some(&byte) = body.first() {
         let size = match byte {
             b'$' | b'&' if summary => break,
-            b'$' | b'&' => 1,
+            b'$' => {
+                if let Some(pauses) = &mut pauses {
+                    pauses.push(output.len());
+                }
+                1
+            }
+            b'&' => 1,
             b'\\' => {
                 output.extend_from_slice(if summary { b"\r\n" } else { b"\n" });
                 1
@@ -431,11 +571,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn message_pacing_waits_at_the_script_pause_without_input() {
+        let (body, _, _) = GBK.encode("甲&乙$&丙");
+        let packet = Packet::from_history([0; 3], None, body.into_owned());
+        let mut reveal = packet.reveal(GBK, 100, 30, false).unwrap();
+
+        assert_eq!(reveal.state(), 0);
+        assert_eq!(reveal.tick(100, false, false, false), Some("甲"));
+        assert_eq!(reveal.state(), 1);
+        assert_eq!(reveal.tick(129, false, false, false), None);
+        assert_eq!(reveal.tick(130, false, false, false), Some("甲乙"));
+        assert_eq!(reveal.state(), 2);
+        assert_eq!(reveal.tick(5000, false, false, false), None);
+        assert_eq!(reveal.state(), 2);
+        assert_eq!(reveal.tick(5001, true, false, false), None);
+        assert_eq!(reveal.tick(5002, false, false, false), Some("甲乙丙"));
+        assert_eq!(reveal.state(), 3);
+    }
+
+    #[test]
+    fn unread_message_only_skips_when_the_selected_policy_allows_it() {
+        let mut packet = Packet::from_history([0; 3], None, b"one$two".to_vec());
+        packet.previously_seen = false;
+        let mut reveal = packet.reveal(GBK, 0, 30, false).unwrap();
+        assert_eq!(reveal.tick(0, false, true, true), Some("o"));
+        assert_eq!(reveal.state(), 1);
+        assert_eq!(reveal.tick(1, false, true, false), Some("onetwo"));
+        assert_eq!(reveal.state(), 4);
+    }
+
+    #[test]
     fn dialogue_controls_preserve_multibyte_trails_and_strip_markup() {
         let encoding = encoding_rs::SHIFT_JIS;
         let body = b"\x95\x5c<<@@<\"tag\">\\abc\\def$";
-        let message = plain_text(body, encoding, false).unwrap();
-        let summary = plain_text(body, encoding, true).unwrap();
+        let message = plain_text(body, encoding, false, None).unwrap();
+        let summary = plain_text(body, encoding, true, None).unwrap();
         assert_eq!(message, b"\x95\x5c<@abc\ndef");
         assert_eq!(summary, b"\x95\x5c<@abc\r\ndef");
     }

@@ -191,6 +191,17 @@ impl Host {
             {
                 self.graphics.show_movie_frame(frame, movie.rect);
             }
+            let confirm = self.input.action(4, true) != 0
+                || self.input.action(19, true) != 0
+                || self.input.mouse(0, true);
+            let skip = self.skip_key(false);
+            let skip_read_only = self.application_options.get(4, 1).unwrap_or(0) != 0;
+            for (handle, text) in
+                self.menu
+                    .tick_messages(self.timers.now(), confirm, skip, skip_read_only)
+            {
+                self.draw_scroll_text(handle, &text, true, None)?;
+            }
             self.graphics.set_move_cursor(
                 (self.system_cursor == 5 && self.input.cursor_visible)
                     .then_some(self.input.pointer),
@@ -2273,17 +2284,7 @@ impl Host {
                 self.input
                     .action([4, 5, 0, 1, 2, 3][offset % 6], offset < 6)
             }
-            563 | 564 => {
-                let keys = if self.application_options.get(4, 0).unwrap_or(0) != 0 {
-                    [0x1d, 0x9d]
-                } else {
-                    [0x2a, 0x36]
-                };
-                i32::from(
-                    keys.into_iter()
-                        .any(|key| self.input.key(key, call.function == 563)),
-                )
-            }
+            563 | 564 => i32::from(self.skip_key(call.function == 563)),
             565 | 566 => i32::from(
                 self.input
                     .key(self.arg(call, 0)?.integer()? as u8, call.function == 565),
@@ -2997,6 +2998,9 @@ impl Host {
                 } else if mode > 3 {
                     2
                 } else {
+                    if let Some(text) = self.menu.control_message(handle, mode, self.timers.now()) {
+                        self.draw_scroll_text(handle, &text, true, None)?;
+                    }
                     0
                 }
             }
@@ -3013,14 +3017,7 @@ impl Host {
             767 => self
                 .menu
                 .set_history_toggle(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?),
-            768 => {
-                let handle = self.arg(call, 0)?.integer()?;
-                if self.menu.message_active(handle) {
-                    3
-                } else {
-                    0
-                }
-            }
+            768 => self.menu.message_state(self.arg(call, 0)?.integer()?),
             769 => i32::from(self.menu.message_automatic(self.arg(call, 0)?.integer()?)),
             770 => self.message_voice_name(call)?,
             772 => self.open_choice_skin(call)?,
@@ -3466,6 +3463,15 @@ impl Host {
         self.draw_scroll_text(handle, &text, false, None)
     }
 
+    fn skip_key(&self, edge: bool) -> bool {
+        let keys = if self.application_options.get(4, 0).unwrap_or(0) != 0 {
+            [0x1d, 0x9d]
+        } else {
+            [0x2a, 0x36]
+        };
+        keys.into_iter().any(|key| self.input.key(key, edge))
+    }
+
     fn show_message_window(&mut self, call: NativeCall) -> io::Result<i32> {
         let handle = self.arg(call, 0)?.integer()?;
         if !self.menu.is_message_window(handle) {
@@ -3474,20 +3480,41 @@ impl Host {
         let Some(packet) = &self.dialogue.packet else {
             return Ok(1);
         };
-        if call.function == 762 {
-            let advance_read = self.arg(call, 1)?.integer()? != 0
+        let paced = call.function == 762;
+        let advance_read = if paced {
+            self.arg(call, 1)?.integer()? != 0
                 && packet.previously_seen
                 && self.application_options.get(1, 4).unwrap_or(0) != 0
                 && (self.input.action(4, false) != 0
                     || self.input.action(19, false) != 0
-                    || self.input.mouse(0, true));
-            self.menu.set_message_automatic(handle, advance_read);
-        }
+                    || self.input.mouse(0, true))
+        } else {
+            false
+        };
+        self.menu.set_message_automatic(handle, advance_read);
         if let Some(address) = packet.address {
             self.dialogue.seen.insert(address);
         }
-        let bytes = packet.message_text(self.text_encoding)?;
-        let text = self.decode_text(&bytes).into_owned();
+        let (text, reveal) = if paced {
+            let offset = if packet.previously_seen { 2 } else { 0 };
+            let immediate = self.application_options.get(1, offset).unwrap_or(0) != 0;
+            let delay = self.application_options.get(1, offset + 1).unwrap_or(30) as u32;
+            let now = self.timers.now();
+            let mut reveal = packet.reveal(self.text_encoding, now, delay, immediate)?;
+            let text = if advance_read {
+                reveal
+                    .tick(now, false, true, false)
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            (text, Some(reveal))
+        } else {
+            let bytes = packet.message_text(self.text_encoding)?;
+            (self.decode_text(&bytes).into_owned(), None)
+        };
+        self.menu.set_message_reveal(handle, reveal);
         if let Some((companion, alignment)) = self.menu.message_companion(handle) {
             let name = packet
                 .speaker_part(1, self.text_encoding)
