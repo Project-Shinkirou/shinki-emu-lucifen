@@ -3283,22 +3283,48 @@ impl Host {
     }
 
     fn open_tob_scene(&mut self, call: NativeCall) -> io::Result<Step> {
+        use shinki_emu_lucifen_formats::{Tob, TobRecordKind, TobSceneIndex};
+
         let name = self.resource_name(call, 1)?;
         let name = shinki_emu_lucifen_formats::member_key(&name)?;
         let bytes = self
             .game
             .assets_mut()
             .read(&format!("script/{name}.tob"), 16 * 1024 * 1024)?;
-        let script = shinki_emu_lucifen_formats::Tob::parse(&bytes)?;
-        let entry = script.entry_command();
-        entry.operands()?;
+        let script = Tob::parse(&bytes)?;
+        let mut command_count = 0;
+        let mut choice_count = 0;
+        for record in script.records() {
+            if let TobRecordKind::Command(command) = record?.kind {
+                let operands = command.operands()?;
+                choice_count += command.count_choice_entries(&operands)?;
+                command_count += 1;
+            }
+        }
+        match self
+            .game
+            .assets_mut()
+            .read("script/tgs_init.dat", 1024 * 1024)
+        {
+            Ok(data) => {
+                let index = TobSceneIndex::parse(&data)?;
+                if !index.scene(&name).is_some_and(|scene| {
+                    scene.labels == script.label_count() && scene.choices == choice_count
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Lucifen TOB0 scenario {name} does not match its scene index"),
+                    ));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "Lucifen TOB0 scenario {name} requires a runtime ({} labels, entry command {}, {} operand bytes)",
+                "Lucifen TOB0 scenario {name} requires a runtime ({} labels, {command_count} commands)",
                 script.label_count(),
-                entry.opcode,
-                entry.payload_len(),
             ),
         ))
     }
