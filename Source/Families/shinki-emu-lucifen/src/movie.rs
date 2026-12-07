@@ -2,7 +2,13 @@ use shinki_emu_sdk::video::{
     DecodeCompletion, DecodedMediaPacket, FfmpegAudioOutputFormat, FfmpegStreamLimits, PcmQueue,
     VideoDecoderWorker, stage_movie_file,
 };
-use std::{collections::VecDeque, io, io::Write, path::PathBuf, sync::atomic::Ordering};
+use std::{
+    collections::VecDeque,
+    io,
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::Ordering},
+};
 
 const RATE: u32 = 48_000;
 const DECODE_BATCH: usize = 16;
@@ -17,15 +23,13 @@ pub(crate) struct Movie {
     decoder: VideoDecoderWorker,
     frames: VecDeque<(u64, DecodedMediaPacket)>,
     video_bytes: usize,
-    pcm: Option<PcmQueue>,
-    audio_scratch: Vec<f32>,
+    pub(crate) audio: Arc<Mutex<MovieAudio>>,
     start: Option<u32>,
     video_time_us: u64,
     waiting: bool,
     eof: bool,
     end_us: u64,
     playing: bool,
-    volume: f32,
     pub(crate) rect: [i32; 4],
 }
 
@@ -63,15 +67,13 @@ impl Movie {
             decoder,
             frames: VecDeque::new(),
             video_bytes: 0,
-            pcm: None,
-            audio_scratch: Vec::new(),
+            audio: Arc::new(Mutex::new(MovieAudio::default())),
             start: None,
             video_time_us: 0,
             waiting: false,
             eof: false,
             end_us: 0,
             playing: false,
-            volume: 1.0,
             rect,
         })
     }
@@ -88,7 +90,7 @@ impl Movie {
             ));
         }
         if info.has_audio {
-            self.pcm = Some(
+            self.audio.lock().unwrap().pcm = Some(
                 PcmQueue::new(RATE, 2, 1, 0, RATE as usize * 4, 64).map_err(io::Error::other)?,
             );
         }
@@ -106,7 +108,7 @@ impl Movie {
 
     pub(crate) fn set_volume(&mut self, value: i32) {
         let gain = value.clamp(0, 256);
-        self.volume = if gain == 0 {
+        self.audio.lock().unwrap().volume = if gain == 0 {
             0.0
         } else {
             let db = -(17.2 * (1.0 - gain as f32 / 256.0)).powi(3) / 100.0;
@@ -136,7 +138,7 @@ impl Movie {
                         ));
                     }
                     DecodedMediaPacket::Audio { packet, samples } if audio_enabled => {
-                        if let Some(pcm) = &mut self.pcm {
+                        if let Some(pcm) = &mut self.audio.lock().unwrap().pcm {
                             pcm.push(packet, samples).map_err(io::Error::other)?;
                         }
                     }
@@ -144,10 +146,12 @@ impl Movie {
                 }
             }
         }
-        let audio_buffered = audio_enabled && self.pcm.as_ref().is_some_and(|pcm| !pcm.is_empty());
+        let mut audio = self.audio.lock().unwrap();
+        let audio_buffered = audio_enabled && audio.has_pending();
         if !self.playing
             || self.start.is_none() && self.frames.is_empty() && !audio_buffered && !self.eof
         {
+            drop(audio);
             self.read_ahead()?;
             return Ok(None);
         }
@@ -156,12 +160,14 @@ impl Movie {
         // MPEG program streams can deliver a full batch of video before the
         // first PCM packet. A stationary audio clock would keep the video queue
         // full and prevent the next demux request from reaching that packet.
-        let time = self
-            .pcm
-            .as_ref()
-            .filter(|_| audio_buffered)
-            .map_or(wall, PcmQueue::position_us)
-            .max(self.video_time_us);
+        audio.playing = audio_enabled;
+        let time = if audio_buffered {
+            audio.played_us
+        } else {
+            wall
+        }
+        .max(self.video_time_us);
+        drop(audio);
         self.video_time_us = time;
         let mut recent = None;
         while self.frames.front().is_some_and(|(pts, _)| *pts <= time) {
@@ -175,12 +181,10 @@ impl Movie {
         if self.eof
             && self.frames.is_empty()
             && time >= self.end_us
-            && self
-                .pcm
-                .as_ref()
-                .is_none_or(|pcm| !audio_enabled || pcm.is_empty())
+            && (!audio_enabled || !self.audio.lock().unwrap().has_pending())
         {
             self.playing = false;
+            self.audio.lock().unwrap().playing = false;
         }
         recent
             .map(|(packet, bgra8)| {
@@ -197,6 +201,9 @@ impl Movie {
             && self.frames.len() <= VIDEO_QUEUE - DECODE_BATCH
             && self.video_bytes <= VIDEO_QUEUE_BYTES - DECODE_BATCH_BYTES
             && self
+                .audio
+                .lock()
+                .unwrap()
                 .pcm
                 .as_ref()
                 .is_none_or(|pcm| pcm.can_buffer(AUDIO_BATCH_FRAMES, DECODE_BATCH))
@@ -211,24 +218,81 @@ impl Movie {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn has_audio(&self) -> bool {
-        self.playing && self.start.is_some() && self.pcm.as_ref().is_some_and(|pcm| !pcm.is_empty())
+pub(crate) struct MovieAudio {
+    pcm: Option<PcmQueue>,
+    scratch: Vec<f32>,
+    submitted: VecDeque<MovieSpan>,
+    played_us: u64,
+    playing: bool,
+    volume: f32,
+}
+
+struct MovieSpan {
+    begin: u64,
+    frames: u64,
+    begin_us: u64,
+    end_us: u64,
+}
+
+impl Default for MovieAudio {
+    fn default() -> Self {
+        Self {
+            pcm: None,
+            scratch: Vec::new(),
+            submitted: VecDeque::new(),
+            played_us: 0,
+            playing: false,
+            volume: 1.0,
+        }
+    }
+}
+
+impl MovieAudio {
+    fn has_pending(&self) -> bool {
+        !self.submitted.is_empty() || self.pcm.as_ref().is_some_and(|pcm| !pcm.is_empty())
     }
 
-    pub(crate) fn mix(&mut self, output: &mut [f32]) -> io::Result<()> {
-        if self.has_audio() {
-            self.audio_scratch.clear();
-            self.audio_scratch.resize(output.len(), 0.0);
-            self.pcm
-                .as_mut()
-                .unwrap()
-                .mix_into(&mut self.audio_scratch)
-                .map_err(io::Error::other)?;
-            for (sample, movie) in output.iter_mut().zip(&self.audio_scratch) {
-                *sample += *movie * self.volume;
+    pub(crate) fn present(&mut self, played: u64) {
+        while let Some(span) = self.submitted.front() {
+            let frames = played.saturating_sub(span.begin);
+            if frames == 0 {
+                break;
             }
+            if frames < span.frames {
+                self.played_us = span.begin_us + frames * 1_000_000 / u64::from(RATE);
+                break;
+            }
+            self.played_us = span.end_us;
+            self.submitted.pop_front();
         }
-        Ok(())
+    }
+
+    pub(crate) fn mix(&mut self, output: &mut [f32], submitted: u64) -> io::Result<bool> {
+        let Some(pcm) = self
+            .pcm
+            .as_mut()
+            .filter(|pcm| self.playing && !pcm.is_empty())
+        else {
+            return Ok(false);
+        };
+        self.scratch.resize(output.len(), 0.0);
+        self.scratch.fill(0.0);
+        let begin_us = pcm.position_us();
+        let result = pcm.mix_into(&mut self.scratch).map_err(io::Error::other)?;
+        if result.advanced_frames == 0 {
+            return Ok(false);
+        }
+        self.submitted.push_back(MovieSpan {
+            begin: submitted,
+            frames: result.advanced_frames as u64,
+            begin_us,
+            end_us: result.position_us,
+        });
+        for (sample, movie) in output.iter_mut().zip(&self.scratch) {
+            *sample += *movie * self.volume;
+        }
+        Ok(true)
     }
 }

@@ -4,24 +4,26 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-};
-
-#[cfg(target_env = "ohos")]
-use shinki_emu_sdk::{
-    NativeAudioProgress,
-    runtime::{AudioSink, OhosAudioOutput, PcmFormat, PcmFormatSpec},
-};
-#[cfg(target_env = "ohos")]
-use std::{
-    sync::{OnceLock, Weak},
     time::Duration,
 };
+
+#[cfg(not(target_env = "ohos"))]
+use roukaku_platform::AudioWakeRegistration;
+use shinki_emu_sdk::NativeAudioProgress;
+
+#[cfg(target_env = "ohos")]
+use shinki_emu_sdk::runtime::{AudioSink, OhosAudioOutput, PcmFormat, PcmFormatSpec};
+#[cfg(target_env = "ohos")]
+use std::sync::{OnceLock, Weak};
 
 #[derive(Clone, Default)]
 pub(crate) struct AudioControl {
     pub(crate) stop: Arc<AtomicBool>,
     #[cfg(not(target_env = "ohos"))]
     pub(crate) null_device: bool,
+    #[cfg(not(target_env = "ohos"))]
+    wake: AudioWakeRegistration,
+    pub(super) worker: Arc<std::sync::OnceLock<std::thread::Thread>>,
     #[cfg(target_env = "ohos")]
     device: Arc<OnceLock<Weak<OhosAudioOutput>>>,
 }
@@ -29,6 +31,11 @@ pub(crate) struct AudioControl {
 impl AudioControl {
     pub(crate) fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(not(target_env = "ohos"))]
+        self.wake.notify();
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
+        }
         #[cfg(target_env = "ohos")]
         if let Some(device) = self.device.get().and_then(Weak::upgrade) {
             let _ = device.cancel();
@@ -49,7 +56,10 @@ impl Output {
         let device = if control.null_device {
             shinki_emu_sdk::NativeAudioOutput::open_null()
         } else {
-            shinki_emu_sdk::NativeAudioOutput::open(control.stop.clone())
+            shinki_emu_sdk::NativeAudioOutput::open_bounded_with_wake(
+                Duration::from_millis(500),
+                control.wake.clone(),
+            )
         }
         .map_err(io::Error::other)?;
         #[cfg(target_env = "ohos")]
@@ -90,23 +100,8 @@ impl Output {
         result.map_err(io::Error::other)
     }
 
-    #[cfg(not(target_env = "ohos"))]
-    pub(super) fn flush(&mut self, stop: &AtomicBool) -> io::Result<()> {
-        self.device
-            .flush(stop)
-            .map(|_| ())
-            .map_err(io::Error::other)
-    }
-
-    #[cfg(target_env = "ohos")]
     pub(super) fn progress(&self) -> io::Result<NativeAudioProgress> {
-        let progress = self.device.progress();
         self.device.check().map_err(io::Error::other)?;
-        Ok(progress)
-    }
-
-    #[cfg(target_env = "ohos")]
-    pub(crate) fn drain(&self) -> io::Result<()> {
-        self.device.drain().map(|_| ()).map_err(io::Error::other)
+        Ok(self.device.progress())
     }
 }

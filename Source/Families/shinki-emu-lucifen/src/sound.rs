@@ -1,12 +1,18 @@
-use std::{collections::BTreeMap, io, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 mod output;
-#[cfg(any(target_env = "ohos", test))]
 mod presentation;
 
-pub(crate) use output::{AudioControl, Output};
-#[cfg(target_env = "ohos")]
+pub(crate) use output::AudioControl;
+mod worker;
 use presentation::{PlaybackSpan, Presentation};
+pub(crate) use worker::Mixer;
+
+type DecodedClip = Result<kira::sound::static_sound::StaticSoundData, shinki_emu_sdk::CoreError>;
+
+pub(crate) fn decode_clip(bytes: &[u8], stop: &AtomicBool) -> DecodedClip {
+    shinki_emu_sdk::decode_audio(bytes, MAX_DECODED_FRAMES, stop)
+}
 
 const OUTPUT_RATE: u32 = 48_000;
 const MAX_DECODED_FRAMES: usize = 48_000 * 300;
@@ -28,7 +34,7 @@ impl Fade {
     }
 }
 
-struct Channel {
+pub(crate) struct Channel {
     clip: Option<kira::sound::static_sound::StaticSoundData>,
     following: Option<kira::sound::static_sound::StaticSoundData>,
     position: f64,
@@ -42,7 +48,6 @@ struct Channel {
     finished: bool,
     fade: Option<Fade>,
     delay: u64,
-    #[cfg(target_env = "ohos")]
     presentation: Presentation,
 }
 
@@ -62,7 +67,6 @@ impl Default for Channel {
             finished: false,
             fade: None,
             delay: 0,
-            #[cfg(target_env = "ohos")]
             presentation: Presentation::default(),
         }
     }
@@ -75,7 +79,6 @@ impl Channel {
         self.playing = self.clip.is_some();
         self.finished = false;
         self.fade = None;
-        #[cfg(target_env = "ohos")]
         self.presentation.reset();
     }
 
@@ -83,19 +86,11 @@ impl Channel {
         self.playing = false;
         self.position = 0.0;
         self.fade = None;
-        #[cfg(target_env = "ohos")]
         self.presentation.reset();
     }
 
     fn has_unpresented_audio(&self) -> bool {
-        #[cfg(target_env = "ohos")]
-        {
-            self.presentation.pending()
-        }
-        #[cfg(not(target_env = "ohos"))]
-        {
-            false
-        }
+        self.presentation.pending()
     }
 
     fn audibly_playing(&self) -> bool {
@@ -113,8 +108,6 @@ pub(crate) struct Channels {
     fading_music: Option<Channel>,
     crossfade: bool,
     music_identity: Option<(String, Option<String>)>,
-    previous_ms: Option<u32>,
-    mix_buffer: Vec<f32>,
     muted: [bool; 4],
 }
 
@@ -131,7 +124,7 @@ pub(crate) struct MusicSource<'a> {
 }
 
 impl MusicSource<'_> {
-    fn open(self, stop: &AtomicBool) -> Option<(Channel, (String, Option<String>))> {
+    pub(crate) fn open(self, stop: &AtomicBool) -> Option<(Channel, (String, Option<String>))> {
         let main = shinki_emu_sdk::decode_audio(self.bytes, MAX_DECODED_FRAMES, stop).ok()?;
         if let Some((name, bytes)) = self.intro {
             let intro = shinki_emu_sdk::decode_audio(bytes, MAX_DECODED_FRAMES, stop).ok()?;
@@ -156,11 +149,11 @@ impl MusicSource<'_> {
 }
 
 impl Channels {
-    pub(crate) fn load_sample(&mut self, id: i32, bytes: &[u8], stop: &AtomicBool) -> bool {
+    pub(crate) fn load_sample(&mut self, id: i32, clip: DecodedClip) -> bool {
         if self.samples.len() >= 256 {
             return false;
         }
-        let Ok(clip) = shinki_emu_sdk::decode_audio(bytes, MAX_DECODED_FRAMES, stop) else {
+        let Ok(clip) = clip else {
             return false;
         };
         self.samples.insert(id, clip);
@@ -269,7 +262,7 @@ impl Channels {
         0
     }
 
-    pub(crate) fn load(&mut self, id: i32, bytes: &[u8], stop: &AtomicBool) -> i32 {
+    pub(crate) fn load(&mut self, id: i32, clip: DecodedClip) -> i32 {
         let Some(channel) = self.slots.get_mut(id as usize) else {
             return 1;
         };
@@ -278,9 +271,8 @@ impl Channels {
         channel.position = 0.0;
         channel.finished = false;
         channel.fade = None;
-        #[cfg(target_env = "ohos")]
         channel.presentation.reset();
-        match shinki_emu_sdk::decode_audio(bytes, MAX_DECODED_FRAMES, stop) {
+        match clip {
             Ok(clip) => {
                 channel.clip = Some(clip);
                 0
@@ -294,7 +286,6 @@ impl Channels {
             channel.clip = None;
             channel.playing = false;
             channel.finished = false;
-            #[cfg(target_env = "ohos")]
             channel.presentation.reset();
             channel.position = 0.0;
             channel.fade = None;
@@ -432,16 +423,11 @@ impl Channels {
         self.channel_for_handle(handle)
             .and_then(|channel| {
                 let clip = channel.clip.as_ref()?;
-                #[cfg(target_env = "ohos")]
-                if !total {
-                    return Some(channel.presentation.time_ms);
-                }
-                let count = if total {
-                    clip.frames.len() as f64
+                Some(if total {
+                    (clip.frames.len() as f64 * 1000.0 / f64::from(clip.sample_rate)) as i32
                 } else {
-                    channel.position
-                };
-                Some((count * 1000.0 / f64::from(clip.sample_rate)) as i32)
+                    channel.presentation.time_ms
+                })
             })
             .unwrap_or_default()
     }
@@ -487,12 +473,11 @@ impl Channels {
 
     pub(crate) fn play_music(
         &mut self,
-        source: MusicSource<'_>,
+        source: Option<(Channel, (String, Option<String>))>,
         repeat: bool,
         fade_ms: u32,
-        stop: &AtomicBool,
     ) -> i32 {
-        let Some((channel, identity)) = source.open(stop) else {
+        let Some((channel, identity)) = source else {
             return 2;
         };
         self.fading_music = None;
@@ -514,12 +499,11 @@ impl Channels {
 
     pub(crate) fn crossfade_music(
         &mut self,
-        source: MusicSource<'_>,
+        source: Option<(Channel, (String, Option<String>))>,
         repeat: bool,
         transition: Crossfade,
-        stop: &AtomicBool,
     ) -> i32 {
-        let Some((channel, identity)) = source.open(stop) else {
+        let Some((channel, identity)) = source else {
             return 2;
         };
         let volume = if transition.volume < 0 {
@@ -608,19 +592,7 @@ impl Channels {
         }
     }
 
-    fn any_playing(&self) -> bool {
-        self.music.playing
-            || self
-                .fading_music
-                .as_ref()
-                .is_some_and(|channel| channel.playing)
-            || self.slots.iter().any(|channel| channel.playing)
-            || self.sample_players.values().any(|channel| channel.playing)
-    }
-
-    #[cfg(target_env = "ohos")]
-    fn present(&mut self, output: &Output) -> io::Result<u64> {
-        let progress = output.progress()?;
+    fn present(&mut self, played_frames: u64) {
         for channel in self
             .slots
             .iter_mut()
@@ -628,10 +600,9 @@ impl Channels {
             .chain(std::iter::once(&mut self.music))
             .chain(self.fading_music.iter_mut())
         {
-            channel.presentation.present(progress.played_frames);
+            channel.presentation.present(played_frames);
         }
         self.retire_fade();
-        Ok(progress.accepted_frames)
     }
 
     fn retire_fade(&mut self) {
@@ -645,31 +616,8 @@ impl Channels {
         self.crossfade &= self.fading_music.is_some() || self.music.fade.is_some();
     }
 
-    pub(crate) fn mix(
-        &mut self,
-        now_ms: u32,
-        output: &mut Output,
-        stop: &AtomicBool,
-        movie: Option<&mut crate::movie::Movie>,
-    ) -> io::Result<()> {
-        #[cfg(target_env = "ohos")]
-        let submitted = self.present(output)?;
-        let start = self.previous_ms.replace(now_ms).unwrap_or(now_ms);
-        // The movie loop can yield at 20 Hz. Preserve its elapsed audio time
-        // even when a block spans more than the ordinary dialogue mix budget.
-        let limit = if movie.as_ref().is_some_and(|movie| movie.playing()) {
-            120
-        } else {
-            40
-        };
-        let frames = (now_ms.wrapping_sub(start) as usize).min(limit) * 48;
-        let movie_audio_active = movie.as_ref().is_some_and(|movie| movie.has_audio());
-        if frames == 0 || !self.any_playing() && !movie_audio_active {
-            return Ok(());
-        }
-        let mut mix = std::mem::take(&mut self.mix_buffer);
-        mix.clear();
-        mix.resize(frames * 2, 0.0);
+    fn mix(&mut self, mix: &mut [f32], submitted: u64) -> bool {
+        let mut active = false;
         let muted = self.muted;
         for (channel, suppressed) in self
             .slots
@@ -690,6 +638,7 @@ impl Channels {
             if channel.clip.is_none() {
                 continue;
             }
+            active = true;
             let volume = if suppressed {
                 0.0
             } else {
@@ -697,9 +646,8 @@ impl Channels {
             };
             let left = 10.0_f32.powf(-channel.pan.max(0) as f32 / 2000.0);
             let right = 10.0_f32.powf(channel.pan.min(0) as f32 / 2000.0);
-            #[cfg(target_env = "ohos")]
             let (mut span, mut mixed_until): (Option<PlaybackSpan>, _) = (None, 0);
-            for (_offset, frame) in mix.chunks_exact_mut(2).enumerate() {
+            for (offset, frame) in mix.chunks_exact_mut(2).enumerate() {
                 if channel.delay != 0 {
                     channel.delay -= 1;
                     continue;
@@ -708,9 +656,8 @@ impl Channels {
                 let index = channel.position as usize;
                 if index >= clip.frames.len() {
                     if let Some(next) = channel.following.take() {
-                        #[cfg(target_env = "ohos")]
                         if let Some(span) = span.take() {
-                            channel.presentation.push(span, submitted + _offset as u64);
+                            channel.presentation.push(span, submitted + offset as u64);
                         }
                         let tail = (channel.position - clip.frames.len() as f64)
                             / f64::from(clip.sample_rate);
@@ -729,17 +676,16 @@ impl Channels {
                 let clip = channel.clip.as_ref().unwrap();
                 let index = channel.position as usize;
                 let step = f64::from(clip.sample_rate) / f64::from(OUTPUT_RATE) * channel.speed;
-                #[cfg(target_env = "ohos")]
                 {
                     span.get_or_insert_with(|| PlaybackSpan {
-                        begin: submitted + _offset as u64,
+                        begin: submitted + offset as u64,
                         position: channel.position,
                         step,
                         sample_rate: clip.sample_rate,
                         length: clip.frames.len(),
                         loops: channel.repeat && channel.following.is_none(),
                     });
-                    mixed_until = _offset + 1;
+                    mixed_until = offset + 1;
                 }
                 let weight = (channel.position - index as f64) as f32;
                 let a = clip.frames[index];
@@ -775,7 +721,6 @@ impl Channels {
                     break;
                 }
             }
-            #[cfg(target_env = "ohos")]
             if let Some(span) = span {
                 if !channel.repeat
                     && channel.following.is_none()
@@ -790,22 +735,8 @@ impl Channels {
                     .push(span, submitted + mixed_until as u64);
             }
         }
-        if let Some(movie) = movie {
-            movie.mix(&mut mix)?;
-        }
         self.retire_fade();
-        for sample in &mut mix {
-            *sample = sample.clamp(-1.0, 1.0);
-        }
-        let Some(buffer) = output.write(mix, stop)? else {
-            return Ok(());
-        };
-        self.mix_buffer = buffer;
-        #[cfg(not(target_env = "ohos"))]
-        if !self.any_playing() && !movie_audio_active {
-            output.flush(stop)?;
-        }
-        Ok(())
+        active
     }
 }
 
@@ -825,7 +756,6 @@ mod tests {
             slice: None,
         });
         channels.music.position = 150.0;
-        #[cfg(target_env = "ohos")]
         {
             channels.music.presentation.push(
                 PlaybackSpan {

@@ -1,8 +1,13 @@
 use crate::{Game, Graphics, NativeCall, Step, Word};
-use roukaku_text::{LayoutLine, LogicalTextLayout};
-use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+use roukaku_text::{LayoutLine, TextLayoutResult};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
-use crate::sound::{AudioControl, Channels, Output};
+use crate::sound::{AudioControl, Channels, Mixer, decode_clip};
 use crate::text::{Font, Text};
 
 mod dialog;
@@ -68,13 +73,13 @@ pub struct Host {
     slot_checkpoint: Option<Vec<u8>>,
     thumbnail_conditions: [Option<crate::Address>; 2],
     thumbnail_surface: Option<i32>,
-    audio: Option<Output>,
+    audio: Option<Mixer>,
     movie: Option<crate::movie::Movie>,
     movie_open_pending: bool,
     dialog: Option<dialog::Dialog>,
     preferences: Option<preferences::Preferences>,
     audio_control: AudioControl,
-    channels: Channels,
+    channels: Arc<Mutex<Channels>>,
     voices: Option<crate::voice::Voices>,
     random: crate::random::Random,
 }
@@ -153,7 +158,7 @@ impl Host {
             dialog: None,
             preferences: None,
             audio_control: AudioControl::default(),
-            channels: Channels::default(),
+            channels: Arc::default(),
             voices,
             random: crate::random::Random::seeded(
                 (std::time::SystemTime::now()
@@ -166,6 +171,9 @@ impl Host {
     }
 
     pub fn advance(&mut self, budget: usize) -> io::Result<Step> {
+        if let Some(audio) = &mut self.audio {
+            audio.check()?;
+        }
         if self.dialog.is_some() {
             if let Some(result) = self.poll_message()? {
                 if self.preferences.is_some() {
@@ -262,14 +270,6 @@ impl Host {
             self.present_scene()?;
         }
         self.input.next_tick();
-        if let Some(audio) = &mut self.audio {
-            self.channels.mix(
-                self.timers.now(),
-                audio,
-                &self.audio_control.stop,
-                self.movie.as_mut(),
-            )?;
-        }
         Ok(())
     }
 
@@ -315,9 +315,8 @@ impl Host {
         }
     }
 
-    #[cfg(target_env = "ohos")]
-    pub(crate) fn drain_audio(&self) -> io::Result<()> {
-        self.audio.as_ref().map_or(Ok(()), Output::drain)
+    pub(crate) fn drain_audio(&mut self) -> io::Result<()> {
+        self.audio.take().map_or(Ok(()), Mixer::finish)
     }
 
     pub(crate) fn receive_input(&mut self, input: Vec<shinki_emu_sdk::runtime::RuntimeEvent>) {
@@ -328,6 +327,9 @@ impl Host {
 
     pub(crate) fn set_suspended(&mut self, paused: bool) {
         self.timers.set_suspended(paused);
+        if let Some(audio) = &self.audio {
+            audio.set_suspended(paused);
+        }
     }
 
     pub fn display_size(&self) -> (u32, u32) {
@@ -2362,7 +2364,10 @@ impl Host {
                     return Ok(None);
                 }
                 if self.audio.is_none() {
-                    self.audio = Some(Output::open(&self.audio_control)?);
+                    let mixer =
+                        Mixer::open(self.audio_control.clone(), Arc::clone(&self.channels))?;
+                    mixer.set_movie(self.movie.as_ref().map(|movie| Arc::clone(&movie.audio)));
+                    self.audio = Some(mixer);
                 }
                 0
             }
@@ -2379,10 +2384,10 @@ impl Host {
                     Err(error) => return Err(error),
                 };
                 let id = self.graphics.next_surface()?;
-                if self
-                    .channels
-                    .load_sample(id, &bytes, &self.audio_control.stop)
-                {
+                if {
+                    let clip = decode_clip(&bytes, &self.audio_control.stop);
+                    self.channels.lock().unwrap().load_sample(id, clip)
+                } {
                     id
                 } else {
                     0
@@ -2391,7 +2396,12 @@ impl Host {
             597 => {
                 let sample = self.arg(call, 0)?.integer()?;
                 let player = self.graphics.next_surface()?;
-                if self.channels.create_sample_player(sample, player) {
+                if self
+                    .channels
+                    .lock()
+                    .unwrap()
+                    .create_sample_player(sample, player)
+                {
                     player
                 } else {
                     0
@@ -2400,7 +2410,7 @@ impl Host {
             600 => {
                 let pointer = self.arg(call, 0)?.address()?;
                 let handle = self.game.vm().read(pointer)?.integer()?;
-                let result = self.channels.free_sample(handle);
+                let result = self.channels.lock().unwrap().free_sample(handle);
                 if result == 0 {
                     self.game.vm_mut().write(pointer, Word::Integer(0))?;
                 }
@@ -2408,23 +2418,38 @@ impl Host {
             }
             601..=605 => {
                 let handle = self.arg(call, 0)?.integer()?;
-                self.channels.control_handle(handle, call.function)
+                self.channels
+                    .lock()
+                    .unwrap()
+                    .control_handle(handle, call.function)
             }
             613 | 614 => self
                 .channels
+                .lock()
+                .unwrap()
                 .time_ms(self.arg(call, 0)?.integer()?, call.function == 613),
             615 => {
                 if self.arg(call, 1)? != Word::Integer(0) || self.arg(call, 2)? != Word::Integer(0)
                 {
                     return Ok(None);
                 }
-                i32::from(self.channels.handle_playing(self.arg(call, 0)?.integer()?))
+                i32::from(
+                    self.channels
+                        .lock()
+                        .unwrap()
+                        .handle_playing(self.arg(call, 0)?.integer()?),
+                )
             }
             616 => self
                 .channels
+                .lock()
+                .unwrap()
                 .set_handle_gain(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?),
             626 => {
                 self.movie = None;
+                if let Some(audio) = &self.audio {
+                    audio.set_movie(None);
+                }
                 self.graphics.hide_movie_frame();
                 0
             }
@@ -2466,19 +2491,27 @@ impl Host {
                 let setting = self.arg(call, 1)?.integer()?;
                 let value = self.arg(call, 2)?.integer()?;
                 match group {
-                    0 | 1 => self.channels.set_enabled(group as usize, setting != 0),
-                    2 if (0..=2).contains(&setting) => {
-                        self.channels.set_enabled(setting as usize + 1, value != 0)
-                    }
-                    3 if (0..=2).contains(&setting) => {
-                        self.channels.set_channel_gain(value, false, 1 << setting)
-                    }
+                    0 | 1 => self
+                        .channels
+                        .lock()
+                        .unwrap()
+                        .set_enabled(group as usize, setting != 0),
+                    2 if (0..=2).contains(&setting) => self
+                        .channels
+                        .lock()
+                        .unwrap()
+                        .set_enabled(setting as usize + 1, value != 0),
+                    3 if (0..=2).contains(&setting) => self
+                        .channels
+                        .lock()
+                        .unwrap()
+                        .set_channel_gain(value, false, 1 << setting),
                     _ => {}
                 }
                 0
             }
             647 => {
-                self.channels.set_channel_gain(
+                self.channels.lock().unwrap().set_channel_gain(
                     self.arg(call, 0)?.integer()?,
                     self.arg(call, 1)?.integer()? != 0,
                     self.arg(call, 2)?.integer()? as u8,
@@ -2487,6 +2520,8 @@ impl Host {
             }
             648 => {
                 self.channels
+                    .lock()
+                    .unwrap()
                     .set_music_volume(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?);
                 0
             }
@@ -2500,7 +2535,12 @@ impl Host {
                     None
                 };
                 let name = self.resource_name(call, index)?;
-                if self.channels.music_is_playing(&name, intro_name.as_deref()) {
+                if self
+                    .channels
+                    .lock()
+                    .unwrap()
+                    .music_is_playing(&name, intro_name.as_deref())
+                {
                     return Ok(Some(Word::Integer(-1)));
                 }
                 let bytes = match self.game.assets_mut().read(&name, 64 * 1024 * 1024) {
@@ -2527,7 +2567,8 @@ impl Host {
                     intro: intro
                         .as_ref()
                         .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
-                };
+                }
+                .open(&self.audio_control.stop);
                 let fade_ms = if call.function != 650 {
                     self.arg(call, 0)?.integer()?.max(0) as u32
                 } else {
@@ -2543,7 +2584,7 @@ impl Host {
                     } else {
                         (fade_ms, -1)
                     };
-                    self.channels.crossfade_music(
+                    self.channels.lock().unwrap().crossfade_music(
                         source,
                         mode != 0,
                         crate::sound::Crossfade {
@@ -2551,41 +2592,54 @@ impl Host {
                             overlap,
                             volume,
                         },
-                        &self.audio_control.stop,
                     )
                 } else {
                     self.channels
-                        .play_music(source, mode != 0, fade_ms, &self.audio_control.stop)
+                        .lock()
+                        .unwrap()
+                        .play_music(source, mode != 0, fade_ms)
                 }
             }
             651 => {
-                self.channels.stop_music();
+                self.channels.lock().unwrap().stop_music();
                 0
             }
             656 => self
                 .channels
+                .lock()
+                .unwrap()
                 .fade_out_music(self.arg(call, 0)?.integer()? as u32),
-            658 | 659 => self.channels.music_status(call.function == 659),
-            660 => self.channels.music_handle(),
-            661 => self.channels.resize(self.arg(call, 0)?.integer()?),
+            658 | 659 => self
+                .channels
+                .lock()
+                .unwrap()
+                .music_status(call.function == 659),
+            660 => self.channels.lock().unwrap().music_handle(),
+            661 => self
+                .channels
+                .lock()
+                .unwrap()
+                .resize(self.arg(call, 0)?.integer()?),
             662 => {
                 let id = self.arg(call, 0)?.integer()?;
                 let volume = self.arg(call, 1)?.integer()?;
                 let gain = self.arg(call, 2)?.integer()?;
-                self.channels.volume(id, volume, gain)
+                self.channels.lock().unwrap().volume(id, volume, gain)
             }
             663 => self
                 .channels
+                .lock()
+                .unwrap()
                 .set_pan(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?),
             664 => {
                 let id = self.arg(call, 0)?.integer()?;
                 let kind = self.arg(call, 1)?.integer()? as u8;
-                self.channels.set_kind(id, kind)
+                self.channels.lock().unwrap().set_kind(id, kind)
             }
             665 | 666 => {
                 let id = self.arg(call, 0)?.integer()?;
                 let name = self.arg(call, 1)?;
-                if !self.channels.valid(id) || name == Word::Integer(0) {
+                if !self.channels.lock().unwrap().valid(id) || name == Word::Integer(0) {
                     return Ok(Some(Word::Integer(1)));
                 }
                 let name = self.game.vm().text(name.address()?)?;
@@ -2604,27 +2658,46 @@ impl Host {
                     }
                     Err(error) => return Err(error),
                 };
-                self.channels.load(id, &bytes, &self.audio_control.stop)
+                let clip = decode_clip(&bytes, &self.audio_control.stop);
+                self.channels.lock().unwrap().load(id, clip)
             }
             667 => {
                 let id = self.arg(call, 0)?.integer()?;
-                self.channels.unload(id);
+                self.channels.lock().unwrap().unload(id);
                 0
             }
             668 => {
                 let id = self.arg(call, 0)?.integer()?;
                 let repeat = self.arg(call, 1)?.integer()? != 0;
-                self.channels.start(id, repeat)
+                self.channels.lock().unwrap().start(id, repeat)
             }
-            669 => self.channels.stop(self.arg(call, 0)?.integer()?),
+            669 => self
+                .channels
+                .lock()
+                .unwrap()
+                .stop(self.arg(call, 0)?.integer()?),
             671 => self.fade_in_sound(call)?,
-            672 => self.channels.fade_channel_out(
+            672 => self.channels.lock().unwrap().fade_channel_out(
                 self.arg(call, 1)?.integer()?,
                 self.arg(call, 0)?.integer()? as u32,
             ),
-            673 => i32::from(self.channels.playing(self.arg(call, 0)?.integer()?)),
-            674 => i32::from(self.channels.finished(self.arg(call, 0)?.integer()?)),
-            675 => self.channels.handle(self.arg(call, 0)?.integer()?),
+            673 => i32::from(
+                self.channels
+                    .lock()
+                    .unwrap()
+                    .playing(self.arg(call, 0)?.integer()?),
+            ),
+            674 => i32::from(
+                self.channels
+                    .lock()
+                    .unwrap()
+                    .finished(self.arg(call, 0)?.integer()?),
+            ),
+            675 => self
+                .channels
+                .lock()
+                .unwrap()
+                .handle(self.arg(call, 0)?.integer()?),
             676 => self.prepare_voice(call)?,
             677 => {
                 let channel = self.arg(call, 0)?.integer()?;
@@ -2638,7 +2711,7 @@ impl Host {
                 } else {
                     f64::from(self.application_options.get(3, 14).unwrap_or(50)) / 50.0
                 };
-                self.channels.speed(channel, rate)
+                self.channels.lock().unwrap().speed(channel, rate)
             }
 
             679 | 680 => self.open_image_button(call)?,
@@ -3195,6 +3268,9 @@ impl Host {
     fn open_movie(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
         if !self.movie_open_pending {
             self.movie = None;
+            if let Some(audio) = &self.audio {
+                audio.set_movie(None);
+            }
             self.graphics.hide_movie_frame();
             let name = self.resource_name(call, 0)?;
             let bytes = match self
@@ -3212,6 +3288,9 @@ impl Host {
                 self.system.save_root.clone(),
                 [0, 0, width, height],
             )?);
+            if let Some(audio) = &self.audio {
+                audio.set_movie(self.movie.as_ref().map(|movie| Arc::clone(&movie.audio)));
+            }
             self.movie_open_pending = true;
         }
         let result = self.movie.as_mut().unwrap().poll_open();
@@ -3224,6 +3303,9 @@ impl Host {
             Err(_) => {
                 self.movie_open_pending = false;
                 self.movie = None;
+                if let Some(audio) = &self.audio {
+                    audio.set_movie(None);
+                }
                 Ok(Some(1))
             }
         }
@@ -3579,7 +3661,7 @@ impl Host {
         let id = self.arg(call, 2)?.integer()?;
         let repeat = self.arg(call, 3)?.integer()? != 0;
         if self.arg(call, 1)? != Word::Integer(0) {
-            if !self.channels.valid(id) {
+            if !self.channels.lock().unwrap().valid(id) {
                 return Ok(2);
             }
             let name = self.resource_name(call, 1)?;
@@ -3588,11 +3670,16 @@ impl Host {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(2),
                 Err(error) => return Err(error),
             };
-            if self.channels.load(id, &bytes, &self.audio_control.stop) != 0 {
+            let clip = decode_clip(&bytes, &self.audio_control.stop);
+            if self.channels.lock().unwrap().load(id, clip) != 0 {
                 return Ok(2);
             }
         }
-        Ok(self.channels.start_fade(id, repeat, duration))
+        Ok(self
+            .channels
+            .lock()
+            .unwrap()
+            .start_fade(id, repeat, duration))
     }
 
     fn message_voice_name(&mut self, call: NativeCall) -> io::Result<i32> {
@@ -4196,7 +4283,7 @@ impl Host {
         let Some(voice) = voices.group(group) else {
             return Ok(-3);
         };
-        if !voice.enabled || !self.channels.valid(channel) {
+        if !voice.enabled || !self.channels.lock().unwrap().valid(channel) {
             return Ok(-2);
         }
         let gain = voice.gain;
@@ -4208,14 +4295,11 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(-4),
             Err(error) => return Err(error),
         };
-        if self
-            .channels
-            .load(channel, &bytes, &self.audio_control.stop)
-            != 0
-        {
+        let clip = decode_clip(&bytes, &self.audio_control.stop);
+        if self.channels.lock().unwrap().load(channel, clip) != 0 {
             return Ok(-4);
         }
-        self.channels.volume(channel, -1, gain);
+        self.channels.lock().unwrap().volume(channel, -1, gain);
         let count = self.arg(call, 2)?.integer()?;
         if count > 0 {
             for position in 0..count.min(4096) {
@@ -5322,7 +5406,7 @@ fn motion_number(value: &str) -> io::Result<i32> {
 }
 
 fn align_scroll_text(
-    layout: &LogicalTextLayout,
+    layout: &TextLayoutResult,
     bounds: [i32; 4],
     overhang: [i32; 4],
     mode: u8,
@@ -5374,7 +5458,7 @@ fn align_scroll_text(
 
 // Logical placement leaves the shaper's line metrics unchanged. Compute each
 // scroll width as Lucifen did before: apply each tracking pass, then clamp.
-fn spaced_line_width(layout: &LogicalTextLayout, line: &LayoutLine, spacing: [i32; 2]) -> f32 {
+fn spaced_line_width(layout: &TextLayoutResult, line: &LayoutLine, spacing: [i32; 2]) -> f32 {
     if spacing == [0, 0] {
         return line.width;
     }

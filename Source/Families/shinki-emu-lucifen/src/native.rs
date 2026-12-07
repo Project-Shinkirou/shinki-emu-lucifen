@@ -25,7 +25,7 @@ const PLUGIN_ID: &str = "shinki.emu.lucifen";
 const FORMATS: &[abi::Bytes] = &[abi::Bytes::from_static(FORMAT_ID.as_bytes())];
 const TEXT_ENCODING: &str = "text_encoding";
 const MEDIA_ROOT: &str = "media_root";
-#[cfg(not(target_env = "ohos"))]
+const DEFAULT_HARDWARE_COMPOSITING: bool = true;
 const HARDWARE_COMPOSITING: &str = "hardware_compositing";
 #[cfg(not(target_env = "ohos"))]
 const HEADLESS_AUDIO_DEVICE: &str = "headless_audio_device";
@@ -115,7 +115,6 @@ const CONFIGURATION: &[abi::ConfigField] = &[
         step: 0.0,
         unit: abi::Bytes::EMPTY,
     },
-    #[cfg(not(target_env = "ohos"))]
     abi::ConfigField {
         id: abi::Bytes::from_static(HARDWARE_COMPOSITING.as_bytes()),
         label: abi::Bytes::from_static(b"Hardware compositing"),
@@ -123,7 +122,7 @@ const CONFIGURATION: &[abi::ConfigField] = &[
         default_value: abi::ConfigValue {
             kind: abi::VALUE_BOOL,
             reserved: 0,
-            integer: 0,
+            integer: DEFAULT_HARDWARE_COMPOSITING as i64,
             number: 0.0,
             text: abi::Bytes::EMPTY,
         },
@@ -462,15 +461,13 @@ unsafe extern "C" fn open(
         let mut media = None;
         #[cfg(not(target_env = "ohos"))]
         let mut null_audio = false;
-        #[cfg(not(target_env = "ohos"))]
-        let mut hardware = false;
+        let mut hardware = DEFAULT_HARDWARE_COMPOSITING;
         for entry in configuration {
             match (entry.id.as_str(), entry.value) {
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
                 (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
                     media = Some(PathBuf::from(value));
                 }
-                #[cfg(not(target_env = "ohos"))]
                 (HARDWARE_COMPOSITING, ConfigValue::Bool(value)) => hardware = value,
                 #[cfg(not(target_env = "ohos"))]
                 (HEADLESS_AUDIO_DEVICE, ConfigValue::Enum(device)) => {
@@ -496,13 +493,14 @@ unsafe extern "C" fn open(
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
         let output_request = OutputRequest {
             extent: request.render_extent,
-            #[cfg(not(target_env = "ohos"))]
             gpu: hardware
                 .then(|| unsafe {
                     shinki_emu_sdk::gpu_scene::GpuSceneHost::from_request(raw_request)
                 })
                 .transpose()
-                .map_err(failure)?,
+                .map_err(failure)?
+                .flatten()
+                .map(Some),
         };
         let shared = Arc::new(Shared {
             services: Arc::new(ServiceContext {
@@ -621,6 +619,8 @@ fn run(
     host.restore_window_mode();
     let start = Instant::now();
     let mut paused = false;
+    let frame_period = Duration::from_nanos(1_000_000_000 / 120);
+    let mut frame_deadline = start;
     while !shared.services.is_cancelled() {
         while let Ok(command) = commands.try_recv() {
             match command {
@@ -640,6 +640,7 @@ fn run(
                 }
             }
         }
+        let mut yielded = false;
         if !paused {
             for _ in 0..64 {
                 let step = host.advance(2048).map_err(runtime_error)?;
@@ -662,7 +663,10 @@ fn run(
                 }
                 match step {
                     Step::BudgetExhausted => {}
-                    Step::Yield => break,
+                    Step::Yield => {
+                        yielded = true;
+                        break;
+                    }
                     Step::Finished => {
                         if !host.graphics().has_presented() {
                             return Err(NativeFailure::new(
@@ -671,7 +675,6 @@ fn run(
                                 "Lucifen exited before presenting a frame",
                             ));
                         }
-                        #[cfg(target_env = "ohos")]
                         host.drain_audio().map_err(runtime_error)?;
                         host.save_settings().map_err(runtime_error)?;
                         return Ok(());
@@ -686,7 +689,18 @@ fn run(
                 }
             }
         }
-        thread::park_timeout(Duration::from_millis(8));
+        if paused {
+            thread::park();
+            frame_deadline = Instant::now();
+        } else if yielded {
+            let now = Instant::now();
+            frame_deadline = (frame_deadline + frame_period).min(now + frame_period);
+            if frame_deadline > now {
+                thread::park_timeout(frame_deadline - now);
+            } else {
+                frame_deadline = now;
+            }
+        }
     }
     host.save_settings().map_err(runtime_error)?;
     Ok(())
@@ -907,8 +921,8 @@ unsafe extern "C" fn transform(
     error: *mut abi::Error,
 ) -> abi::Status {
     boundary(error, || {
-        let operation = unsafe { operation.as_slice(abi::MAX_PATCH_OPERATION_BYTES) }
-            .map_err(failure)?;
+        let operation =
+            unsafe { operation.as_slice(abi::MAX_PATCH_OPERATION_BYTES) }.map_err(failure)?;
         if operation.is_empty() || !operation.is_ascii() {
             return Err(failure(abi::INVALID_ARGUMENT));
         }
@@ -916,12 +930,16 @@ unsafe extern "C" fn transform(
             return Err(failure(abi::UNSUPPORTED));
         }
         let invalid = |message| {
-            NativeFailure::new(abi::INVALID_ARGUMENT, "SHINKI_EMU_LUCIFEN_SOB_PATCH", message)
+            NativeFailure::new(
+                abi::INVALID_ARGUMENT,
+                "SHINKI_EMU_LUCIFEN_SOB_PATCH",
+                message,
+            )
         };
         let write = write.ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
         let input = unsafe { input.as_slice(usize::MAX) }.map_err(failure)?;
-        let parameters = unsafe { parameters.as_slice(abi::MAX_PATCH_PARAMETERS_BYTES) }
-            .map_err(failure)?;
+        let parameters =
+            unsafe { parameters.as_slice(abi::MAX_PATCH_PARAMETERS_BYTES) }.map_err(failure)?;
         let request: SobTextReplacement<'_> = serde_json::from_slice(parameters)
             .map_err(|_| invalid("invalid SOB text replacement parameters"))?;
         let sob = Sob::parse(input).map_err(|_| invalid("invalid SOB module sections"))?;
@@ -952,13 +970,19 @@ unsafe extern "C" fn transform(
             .strip_prefix(expected.as_ref())
             .is_some_and(|rest| rest.first() == Some(&0))
         {
-            return Err(invalid("SOB text does not match the expected NUL-terminated bytes"));
+            return Err(invalid(
+                "SOB text does not match the expected NUL-terminated bytes",
+            ));
         }
 
         // `tail` is borrowed from the original input. Keep the header, relocation
         // table, code, terminator, and all remaining bytes in their original positions.
         let start = tail.as_ptr().addr() - input.as_ptr().addr();
-        for chunk in [&input[..start], replacement.as_ref(), &input[start + expected.len()..]] {
+        for chunk in [
+            &input[..start],
+            replacement.as_ref(),
+            &input[start + expected.len()..],
+        ] {
             let status = unsafe { write(context, abi::Bytes::new(chunk)) };
             if status != abi::OK {
                 return Err(NativeFailure::new(
@@ -974,3 +998,12 @@ unsafe extern "C" fn transform(
 
 #[cfg(all(test, not(target_env = "ohos")))]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn hardware_compositing_defaults_to_enabled() {
+    let field = CONFIGURATION
+        .iter()
+        .find(|field| unsafe { field.id.text(64) }.unwrap() == HARDWARE_COMPOSITING);
+    assert_eq!(field.unwrap().default_value.integer, 1);
+}

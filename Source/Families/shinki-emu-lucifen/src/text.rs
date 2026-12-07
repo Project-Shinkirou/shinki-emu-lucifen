@@ -1,8 +1,8 @@
 use roukaku_core::Hash256;
 use roukaku_text::{
-    CosmicTextLayoutProvider, FontBindingContext, GlyphPlacement, GlyphResource, LayoutConstraint,
-    LogicalTextLayout, OverflowPolicy, PackagedFont, TextDirection, TextLayoutConfig,
-    TextLayoutRequest, TextLayoutResult, TextRun, UnicodeRange, WrapPolicy,
+    CosmicTextLayoutProvider, FontBindingContext, GlyphResource, LayoutConstraint, OverflowPolicy,
+    PackagedFont, TextDirection, TextLayoutConfig, TextLayoutRequest, TextLayoutResult, TextRun,
+    UnicodeRange, WrapPolicy,
 };
 use shinki_emu_sdk::TextScene;
 use std::{io, sync::Arc};
@@ -148,7 +148,7 @@ impl Text {
         font: &Font,
         text: String,
         width: u32,
-    ) -> io::Result<Arc<LogicalTextLayout>> {
+    ) -> io::Result<Arc<TextLayoutResult>> {
         self.shape_with_wrap(font, text, width, WrapPolicy::None)
     }
 
@@ -158,7 +158,7 @@ impl Text {
         text: String,
         width: u32,
         wrap: WrapPolicy,
-    ) -> io::Result<Arc<LogicalTextLayout>> {
+    ) -> io::Result<Arc<TextLayoutResult>> {
         let families = match font.family.as_str() {
             JP => [JP, SC],
             SC => [SC, JP],
@@ -195,6 +195,8 @@ impl Text {
                 voice: None,
             }],
             constraint: LayoutConstraint {
+                rendering_preset: Default::default(),
+                raster_scale: 1.0,
                 max_width: width.max(1) as f32,
                 max_height: None,
                 max_lines: None,
@@ -206,59 +208,21 @@ impl Text {
             font_families: families.into_iter().map(str::to_owned).collect(),
             features: Vec::new(),
         };
-        self.scene.shape_shared(&request).map_err(layout_error)
+        self.scene.layout_shared(&request).map_err(layout_error)
     }
 
     pub(crate) fn rasterize(
         &self,
-        mut layout: Arc<LogicalTextLayout>,
+        layout: Arc<TextLayoutResult>,
         origin: [i32; 2],
         spacing: [i32; 2],
     ) -> io::Result<NativeTextRaster> {
-        // Native offsets are integer pixels at 1×, so carrying whole pixels
-        // outside the f32 rasterizer does not change either sampling phase.
-        // Keep extreme script tracking out of the rasterizer's i32 positions,
-        // where it can overflow even if an integer offset later cancels it.
-        const RASTER_WINDOW: i32 = 65_536;
-        let mut raster_origin = origin.map(|value| value % RASTER_WINDOW);
-        let mut tracking_carry = [0, 0];
-        if spacing != [0, 0] {
-            let gaps = layout
-                .shaped_runs
-                .iter()
-                .map(|run| run.glyphs.len())
-                .sum::<usize>()
-                .saturating_sub(1) as i64;
-            let max_shift = gaps
-                * spacing
-                    .into_iter()
-                    .map(|value| i64::from(value).abs())
-                    .sum::<i64>();
-            if max_shift < i64::from(RASTER_WINDOW) {
-                let mut tracking = GlyphTracking::new(spacing);
-                Arc::make_mut(&mut layout)
-                    .place_glyphs(|_, _, glyph| {
-                        let mut placement = GlyphPlacement::from(glyph);
-                        for offset in tracking.next(glyph.line) {
-                            placement.x += offset as f32;
-                        }
-                        Some(placement)
-                    })
-                    .map_err(layout_error)?;
-            } else {
-                raster_origin = [0, 0];
-                tracking_carry = spacing;
-            }
-        }
-        let [x, y] = raster_origin;
-        let layout = self
-            .scene
-            .rasterize_shared(&layout, 1.0, (x as f32, y as f32))
-            .map_err(layout_error)?;
+        // The layout is rasterized at 1×. The VM supplies integer pixel
+        // offsets, so neither the origin nor tracking changes glyph phase.
         Ok(NativeTextRaster {
             layout,
-            origin_carry: [origin[0] - x, origin[1] - y],
-            tracking_carry,
+            origin_carry: origin,
+            tracking_carry: spacing,
         })
     }
 }

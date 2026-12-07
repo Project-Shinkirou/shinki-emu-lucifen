@@ -9,20 +9,18 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-#[cfg(not(target_env = "ohos"))]
 mod gpu;
 
 pub(crate) struct OutputRequest {
     pub(crate) extent: Extent,
-    #[cfg(not(target_env = "ohos"))]
     pub(crate) gpu: Option<Option<shinki_emu_sdk::gpu_scene::GpuSceneHost>>,
 }
 
 pub(super) struct Presentation {
     canvas: StageCanvas,
-    #[cfg(not(target_env = "ohos"))]
     gpu: Option<Box<gpu::Renderer>>,
     submitted: bool,
+    scratch: Vec<Arc<Surface>>,
 }
 
 impl Presentation {
@@ -31,55 +29,33 @@ impl Presentation {
     }
 
     fn render(&mut self, base: &Draw, layers: &[Draw]) -> io::Result<Option<Arc<Surface>>> {
-        #[cfg(not(target_env = "ohos"))]
         if let Some(render) = &mut self.gpu {
             let frame = render.render(self.canvas, std::iter::once(base).chain(layers))?;
             self.submitted = true;
             return Ok(frame.map(Arc::new));
         }
 
-        let viewport = self.canvas.viewport();
-        let raster = self.canvas.raster();
         let logical = self.canvas.logical();
-        let mut stage = Surface::empty(viewport.width, viewport.height)?;
-        let scale = [
-            f64::from(viewport.width) / f64::from(logical.width),
-            f64::from(viewport.height) / f64::from(logical.height),
-        ];
-        for draw in std::iter::once(base).chain(layers) {
-            let [left, top, width, height] = draw.destination;
-            let start = [left, top];
-            let end = [left.saturating_add(width), top.saturating_add(height)];
-            let point = |point: [i32; 2]| {
-                [0, 1].map(|axis| (f64::from(point[axis]) * scale[axis]).round() as i32)
-            };
-            let start = point(start);
-            let end = point(end);
-            draw.paint(
-                &mut stage,
-                start,
-                [0, 1].map(|axis| end[axis].saturating_sub(start[axis])),
-            );
-        }
-
-        let frame = if (viewport.width, viewport.height) == (raster.width, raster.height) {
-            stage
-        } else {
-            let mut frame = Surface::empty(raster.width, raster.height)?;
-            for pixel in frame.pixels.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
+        let stage = match self
+            .scratch
+            .iter_mut()
+            .find(|surface| Arc::strong_count(surface) == 1)
+        {
+            Some(surface) => surface,
+            None => {
+                self.scratch
+                    .push(Arc::new(Surface::empty(logical.width, logical.height)?));
+                self.scratch.last_mut().unwrap()
             }
-            frame.composite_region(
-                &stage,
-                stage.full_region().map(i64::from),
-                viewport.x as i32,
-                viewport.y as i32,
-                None,
-            );
-            frame
         };
+        let output = Arc::get_mut(stage).expect("scratch surface has a single owner");
+        output.pixels.fill(0);
+        for draw in std::iter::once(base).chain(layers) {
+            let [x, y, width, height] = draw.destination;
+            draw.paint(output, [x, y], [width, height]);
+        }
         self.submitted = true;
-        Ok(Some(Arc::new(frame)))
+        Ok(Some(Arc::clone(stage)))
     }
 }
 
@@ -114,6 +90,7 @@ pub(super) struct Draw {
     destination: [i32; 4],
     opacity: Option<u8>,
     filtered: bool,
+    transient: bool,
 }
 
 impl Draw {
@@ -129,6 +106,7 @@ impl Draw {
             ],
             opacity,
             filtered: false,
+            transient: false,
         }
     }
 
@@ -145,6 +123,7 @@ impl Draw {
             ],
             opacity: Some(texture.opacity),
             filtered: texture.stretch.is_some() && texture.sampling & 0x0f != 0,
+            transient: false,
         }
     }
 
@@ -153,10 +132,25 @@ impl Draw {
         draw.destination[2] = right.saturating_sub(left);
         draw.destination[3] = bottom.saturating_sub(top);
         draw.filtered = true;
+        {
+            draw.transient = true;
+        }
         draw
     }
 
     fn paint(&self, output: &mut Surface, position: [i32; 2], size: [i32; 2]) {
+        if i64::from(size[0]) == self.source[2] - self.source[0]
+            && i64::from(size[1]) == self.source[3] - self.source[1]
+        {
+            output.composite_region(
+                &self.image,
+                self.source,
+                position[0],
+                position[1],
+                self.opacity,
+            );
+            return;
+        }
         draw_scaled_texture(
             &self.image,
             output,
@@ -183,22 +177,26 @@ impl Graphics {
         };
         let raster = Extent2D::new(extent.width, extent.height);
         let canvas = StageCanvas::new(logical, raster).map_err(io::Error::other)?;
-        #[cfg(not(target_env = "ohos"))]
         let gpu = request
             .gpu
             .map(|host| gpu::Renderer::open(host, extent))
-            .transpose()?;
-        #[cfg(not(target_env = "ohos"))]
+            .transpose()?
+            .flatten();
         let hardware = gpu.is_some();
-        #[cfg(target_env = "ohos")]
-        let hardware = false;
-        self.presentation = (hardware || logical != raster).then_some(Presentation {
+        self.presentation = Some(Presentation {
             canvas,
-            #[cfg(not(target_env = "ohos"))]
             gpu,
             submitted: false,
+            scratch: Vec::new(),
         });
-        Ok(extent)
+        Ok(if hardware {
+            extent
+        } else {
+            Extent {
+                width: logical.width,
+                height: logical.height,
+            }
+        })
     }
 
     pub(super) fn present_at_output_extent(&mut self) -> io::Result<()> {
@@ -206,12 +204,17 @@ impl Graphics {
         // Native transitions update VM-visible buffers and can depend on the previous pixels.
         if self.transitions.contains_key(&target) {
             self.present_native()?;
-            let frame = self
-                .presented
-                .take()
-                .expect("native presentation produced an image");
-            let base = Draw::image(&frame, [0, 0], None);
-            self.presented = self.presentation.as_mut().unwrap().render(&base, &[])?;
+            let presentation = self.presentation.as_mut().unwrap();
+            presentation.submitted = true;
+            if let Some(gpu) = &mut presentation.gpu {
+                let frame = self
+                    .presented
+                    .take()
+                    .expect("native transition produced an image");
+                self.presented = gpu
+                    .present_native(presentation.canvas, frame)?
+                    .map(Arc::new);
+            }
             return Ok(());
         }
 
@@ -371,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn scaled_cpu_scene_uses_letterbox_and_native_capture_excludes_overlay() {
+    fn cpu_scene_paints_logical_pixels_and_reuses_scratch() {
         let mut graphics = stage();
         graphics
             .configure_output(OutputRequest {
@@ -379,15 +382,27 @@ mod tests {
                     width: 12,
                     height: 12,
                 },
-                #[cfg(not(target_env = "ohos"))]
                 gpu: None,
             })
             .unwrap();
         graphics.present_display().unwrap();
-        assert_scaled_scene(&graphics);
+        let first = graphics.presented().unwrap().pixels.as_ptr();
+        let frame = graphics.presented().unwrap();
+        assert_eq!((frame.width, frame.height), (4, 2));
+        assert_eq!(pixel(frame, 1, 0), [0, 0, 200, 255]);
+        let capture = graphics
+            .save_thumbnail_source(graphics.display(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pixel(&capture, 1, 0), [0, 140, 0, 255]);
+        for red in [21, 22] {
+            graphics.fill(graphics.display(), None, [red, 0, 0, 255]);
+            graphics.present_display().unwrap();
+        }
+        assert_eq!(graphics.presented().unwrap().pixels.as_ptr(), first);
+        assert_eq!(graphics.presentation.as_ref().unwrap().scratch.len(), 2);
     }
 
-    #[cfg(not(target_env = "ohos"))]
     #[test]
     #[ignore = "requires the platform's native GPU backend"]
     fn offscreen_gpu_draws_scaled_layers_and_keeps_native_capture() {

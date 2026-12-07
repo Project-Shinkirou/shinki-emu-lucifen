@@ -95,7 +95,9 @@ impl Host {
     pub(super) fn update_lip_clips(&mut self, now: u32) {
         self.lip_playback.retain(|&texture, playback| {
             let (sound, started) = *playback;
-            if self.channels.handle_playing(sound) || now.wrapping_sub(started) < 120 {
+            if self.channels.lock().unwrap().handle_playing(sound)
+                || now.wrapping_sub(started) < 120
+            {
                 return true;
             }
             self.animations.remove_player(texture, &mut self.graphics);
