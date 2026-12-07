@@ -17,6 +17,7 @@ mod media;
 mod platform;
 mod preferences;
 mod selection;
+mod slot_dialog;
 mod translation;
 
 pub(crate) use translation::Translation;
@@ -81,6 +82,8 @@ pub struct Host {
     movie_open_pending: bool,
     dialog: Option<dialog::Dialog>,
     preferences: Option<preferences::Preferences>,
+    slot_dialog: Option<slot_dialog::SlotDialog>,
+    slot_dialog_bank: i32,
     audio_control: AudioControl,
     channels: Arc<Mutex<Channels>>,
     voices: Option<crate::voice::Voices>,
@@ -167,6 +170,8 @@ impl Host {
             movie_open_pending: false,
             dialog: None,
             preferences: None,
+            slot_dialog: None,
+            slot_dialog_bank: 2,
             audio_control: AudioControl::default(),
             channels: Arc::default(),
             voices,
@@ -186,6 +191,9 @@ impl Host {
         }
         if self.dialog.is_some() {
             if let Some(result) = self.poll_message()? {
+                if self.slot_dialog.is_some() {
+                    return self.choose_slot_dialog(result);
+                }
                 if self.preferences.is_some() {
                     if !self.choose_preference(result)? {
                         return Ok(Step::Yield);
@@ -262,6 +270,16 @@ impl Host {
         }
         if call.function == 24 && self.arg(call, 0)?.integer()? == 0 && self.open_preferences()? {
             return Ok(Step::Yield);
+        }
+        if call.function == 24
+            && self.bootstrap.layout == crate::app::NativeLayout::Earlier
+            && !self.skip_legacy_system_ui
+        {
+            let action = self.arg(call, 0)?.integer()?;
+            if matches!(action, 1 | 2) {
+                self.open_slot_dialog(action == 1)?;
+                return Ok(Step::Yield);
+            }
         }
         let result = if matches!(call.function, 762 | 763) {
             self.show_message_window(call)
@@ -5068,9 +5086,11 @@ impl Host {
     }
 
     fn read_slot(&mut self, call: NativeCall) -> io::Result<i32> {
-        let Some(name) =
-            self.existing_slot_name(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?)?
-        else {
+        self.read_slot_at(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?)
+    }
+
+    fn read_slot_at(&mut self, group: i32, slot: i32) -> io::Result<i32> {
+        let Some(name) = self.existing_slot_name(group, slot)? else {
             return Ok(-1);
         };
         let Some(bytes) = self.read_save_file(&name)? else {
@@ -5249,9 +5269,11 @@ impl Host {
     }
 
     fn write_slot(&mut self, call: NativeCall) -> io::Result<i32> {
+        self.write_slot_at(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?)
+    }
+
+    fn write_slot_at(&mut self, group: i32, requested: i32) -> io::Result<i32> {
         use shinki_emu_lucifen_formats::{SaveSlot, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
-        let group = self.arg(call, 0)?.integer()?;
-        let requested = self.arg(call, 1)?.integer()?;
         let config_group = self.slot_config_group(group);
         let ring = (requested < 0)
             .then(|| self.application_options.slot_ring(config_group))

@@ -51,6 +51,13 @@ impl Game {
         &mut self.assets
     }
 
+    pub(crate) fn restart_from_slot(&mut self) -> io::Result<()> {
+        let main = self.assets.read("script/main.sob", SCRIPT_LIMIT)?;
+        self.vm.restart_from_slot(&main)?;
+        self.transition = None;
+        Ok(())
+    }
+
     /// Service the VM kernel's own script-transition calls. Platform operations
     /// yield a native call to the caller and wait for its explicit result.
     pub fn advance(&mut self, budget: usize) -> io::Result<Step> {

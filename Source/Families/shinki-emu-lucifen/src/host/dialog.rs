@@ -58,7 +58,12 @@ impl Host {
         let width = self.system.width as i32;
         let height = self.system.height as i32;
         let panel_width = (width * 4 / 5).max(1);
-        let panel_height = (height / 2).max(1);
+        let panel_height = if labels.len() > 8 {
+            height * 4 / 5
+        } else {
+            height / 2
+        }
+        .max(1);
         let x = (width - panel_width) / 2;
         let y = (height - panel_height) / 2;
         let vertical = labels.len() > 2;

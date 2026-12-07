@@ -424,6 +424,38 @@ impl Vm {
         self.finished = true;
     }
 
+    pub(crate) fn restart_from_slot(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let script = Sob::parse(bytes)?;
+        if script.kind != ModuleKind::Script {
+            return Err(invalid("expected a SOB0 program"));
+        }
+        let main = Module::from_sob(script)?;
+        let library = self.library;
+        self.modules.retain(|&id, _| Some(id) == library);
+        self.modules.insert(0, main);
+        self.memory.retain(|address, value| {
+            !matches!(address, Address::Stack(_))
+                && match value {
+                    Word::Address(Address::Stack(_)) => false,
+                    Word::Address(Address::Image { module, .. }) => Some(*module) == library,
+                    _ => true,
+                }
+        });
+        // The original save dialog reloads MAIN in load mode. MAIN reads
+        // user variable 1 before deciding between GameReset and GameInit.
+        self.memory.insert(Address::User(1), Word::Integer(1));
+        self.stack.fill(0);
+        self.sp = 4;
+        self.cursor = (0, 0);
+        self.active_module = 0;
+        self.return_value = Word::default();
+        self.pending = None;
+        self.finished = false;
+        self.callers.clear();
+        self.live_slot_variables.clear();
+        Ok(())
+    }
+
     pub fn read(&self, address: Address) -> io::Result<Word> {
         match address {
             Address::Stack(offset) => {
