@@ -29,6 +29,7 @@ pub(crate) enum BitmapBlend {
     Copy,
     Alpha(u8),
     Color,
+    ConstantOpacity(u8),
 }
 
 #[derive(Clone)]
@@ -140,7 +141,13 @@ impl Surface {
         let top = (y + src_top.max(0)).max(0);
         let right = (x + src_right.min(i64::from(source.width))).min(i64::from(self.width));
         let bottom = (y + src_bottom.min(i64::from(source.height))).min(i64::from(self.height));
-        if right <= left || bottom <= top || matches!(blend, BitmapBlend::Alpha(0)) {
+        if right <= left
+            || bottom <= top
+            || matches!(
+                blend,
+                BitmapBlend::Alpha(0) | BitmapBlend::ConstantOpacity(0)
+            )
+        {
             return;
         }
         let count = (right - left) as usize * 4;
@@ -172,6 +179,22 @@ impl Surface {
                         for (target, source) in target[..3].iter_mut().zip(source) {
                             let from = i32::from(*target);
                             *target = (from + (((i32::from(*source) - from) * alpha) >> 8)) as u8;
+                        }
+                    }
+                }
+                BitmapBlend::ConstantOpacity(opacity) => {
+                    // The original accelerated blit uses opacity + 1 in 8-bit
+                    // fixed point for RGB and preserves destination alpha.
+                    let weight = i32::from(opacity) + 1;
+                    for (source, target) in source
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(target.as_chunks_mut::<4>().0)
+                    {
+                        for (target, source) in target[..3].iter_mut().zip(source) {
+                            let from = i32::from(*target);
+                            *target = (from + (((i32::from(*source) - from) * weight) >> 8)) as u8;
                         }
                     }
                 }
@@ -3813,6 +3836,19 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_opacity_blit_mixes_rgb_and_preserves_destination_alpha() {
+        let mut destination = Surface::empty(2, 1).unwrap();
+        destination.pixels = vec![20, 100, 110, 81, 40, 50, 60, 199];
+        let mut source = Surface::empty(1, 1).unwrap();
+        source.pixels = vec![220, 50, 10, 0];
+        let region = source.full_region().map(i64::from);
+        destination.blit(&source, region, 0, 0, BitmapBlend::ConstantOpacity(127));
+        assert_eq!(destination.pixels(), [120, 75, 60, 81, 40, 50, 60, 199]);
+        destination.blit(&source, region, 1, 0, BitmapBlend::ConstantOpacity(255));
+        assert_eq!(destination.pixels(), [120, 75, 60, 81, 220, 50, 10, 199]);
+    }
 
     #[test]
     fn manual_refresh_holds_the_presented_frame_until_updates_resume() {

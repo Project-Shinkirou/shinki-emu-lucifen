@@ -14,8 +14,8 @@ archive and save checks still apply.
 
 **Skip legacy system controls** (`skip_legacy_system_ui`) omits the original
 launcher controls and their sound registration on the affected script layout.
-The option defaults to off. AfterStory can display its title and settings with
-this option enabled. Its TOB0 story execution still requires an interpreter.
+The option defaults to off. Named AfterStory scenes use the separate TOB0
+execution path, which still requires an interpreter.
 
 Keep the default `cp932` setting for original Japanese archives. `gbk` is for
 translated text already repacked into the matching `.LPK` archives. Changing the

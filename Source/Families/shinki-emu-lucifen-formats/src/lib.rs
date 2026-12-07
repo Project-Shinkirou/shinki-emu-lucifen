@@ -12,7 +12,7 @@ pub use lpk::{Archive, CHUNK, Entry, Replacements, SCRIPT_ARCHIVE, has_script_in
 pub use cci::{ConfigChoice, read_config_choices};
 pub use save::{SaveSlot, SaveSlotPreview, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
 pub use sob::{Bootstrap, ModuleKind, Relocation, Sob};
-pub use tob::Tob;
+pub use tob::{Tob, TobCommand, TobOperand};
 
 pub use elg::{ElgImage, decode_elg};
 pub use lag::{AnimationFrame, Lad, Lag};

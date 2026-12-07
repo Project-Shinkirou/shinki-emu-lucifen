@@ -206,6 +206,18 @@ impl Host {
             return Ok(step);
         };
         let native_function = call.function;
+        if self.bootstrap.layout == crate::app::NativeLayout::Later
+            && match native_function {
+                58 => self.arg(call, 0)? == Word::Integer(5),
+                793 => {
+                    self.arg(call, 0)? == Word::Integer(0)
+                        && matches!(self.arg(call, 1)?, Word::Address(_))
+                }
+                _ => false,
+            }
+        {
+            return self.open_tob_scene(call);
+        }
         if self.skip_legacy_system_ui
             && self.bootstrap.layout == crate::app::NativeLayout::Later
             && match native_function {
@@ -840,26 +852,9 @@ impl Host {
             }
             56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
                 let selector = self.arg(call, 0)?.integer()?;
-                if selector != 5 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!("unsupported Lucifen system control selector {selector}"),
-                    ));
-                }
-                let name = self.resource_name(call, 1)?;
-                let name = shinki_emu_lucifen_formats::member_key(&name)?;
-                let bytes = self
-                    .game
-                    .assets_mut()
-                    .read(&format!("script/{name}.tob"), 16 * 1024 * 1024)?;
-                let script = shinki_emu_lucifen_formats::Tob::parse(&bytes)?;
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    format!(
-                        "Lucifen TOB0 scenario execution is not implemented ({} labels, entry command {})",
-                        script.label_count(),
-                        script.entry_command(),
-                    ),
+                    format!("unsupported Lucifen system control selector {selector}"),
                 ));
             }
             57..=63 => return self.string_call(call).map(Some),
@@ -1760,16 +1755,21 @@ impl Host {
                 let region = self.bitmap_region(call, 5)?;
                 self.graphics.tint_bitmap(target, tint, region)
             }
-            332 | 340 | 362 => {
+            332 | 340 | 352 | 362 => {
                 let target = self.arg(call, 0)?.integer()?;
                 let source = self.arg(call, 1)?.integer()?;
-                let (arg, blend) = if matches!(call.function, 332 | 340) {
-                    (2, crate::graphics::BitmapBlend::Color)
-                } else {
-                    (
+                let (arg, blend) = match call.function {
+                    332 | 340 => (2, crate::graphics::BitmapBlend::Color),
+                    352 => (
+                        3,
+                        crate::graphics::BitmapBlend::ConstantOpacity(
+                            self.arg(call, 2)?.integer()? as u8,
+                        ),
+                    ),
+                    _ => (
                         3,
                         crate::graphics::BitmapBlend::Alpha(self.arg(call, 2)?.integer()? as u8),
-                    )
+                    ),
                 };
                 let x = self.arg(call, arg)?.integer()?;
                 let (position, region) = if x == 0xffff {
@@ -3280,6 +3280,27 @@ impl Host {
             _ => return Ok(None),
         };
         Ok(Some(Word::Integer(result)))
+    }
+
+    fn open_tob_scene(&mut self, call: NativeCall) -> io::Result<Step> {
+        let name = self.resource_name(call, 1)?;
+        let name = shinki_emu_lucifen_formats::member_key(&name)?;
+        let bytes = self
+            .game
+            .assets_mut()
+            .read(&format!("script/{name}.tob"), 16 * 1024 * 1024)?;
+        let script = shinki_emu_lucifen_formats::Tob::parse(&bytes)?;
+        let entry = script.entry_command();
+        entry.operands()?;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "Lucifen TOB0 scenario {name} requires a runtime ({} labels, entry command {}, {} operand bytes)",
+                script.label_count(),
+                entry.opcode,
+                entry.payload_len(),
+            ),
+        ))
     }
 
     fn bitmap_region(&self, call: NativeCall, parameter: usize) -> io::Result<Option<[i32; 4]>> {
