@@ -41,8 +41,11 @@ const AUDIO_DEVICE_LABELS: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"Native audio"),
     abi::Bytes::from_static(b"Clocked null audio (test only)"),
 ];
-const CAPABILITIES: u64 =
-    abi::CAP_CPU_SURFACE | abi::CAP_NATIVE_EMBEDDED_TEXT | abi::CAP_RENDER_EXTENT;
+const CAPABILITIES: u64 = abi::CAP_CPU_SURFACE
+    | abi::CAP_NATIVE_EMBEDDED_TEXT
+    | abi::CAP_RENDER_EXTENT
+    | abi::CAP_TEXT_HOOK
+    | abi::CAP_ASYNC_TEXT;
 const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {
     min: abi::Extent {
         width: 64,
@@ -454,6 +457,7 @@ unsafe extern "C" fn open(
             .map_err(failure)?;
         let configuration =
             unsafe { native::config_entries(descriptor(), request) }.map_err(failure)?;
+        let text = unsafe { request.async_text() }.map_err(failure)?;
         let mut encoding = None;
         let mut media = None;
         #[cfg(not(target_env = "ohos"))]
@@ -506,7 +510,12 @@ unsafe extern "C" fn open(
                 epoch: AtomicU64::new(1),
                 cancelled: AtomicBool::new(false),
                 waiting: AtomicBool::new(false),
-                text: None,
+                text: text.map(|sink| abi::TextService {
+                    context: sink.context,
+                    request: None,
+                    acknowledge: None,
+                    invalidate: sink.invalidate,
+                }),
                 window: request.host.window.request.map(|_| request.host.window),
                 host_cancel: Some(request.host.cancellation),
             }),
@@ -525,19 +534,19 @@ unsafe extern "C" fn open(
         let (ready, result) = mpsc::sync_channel(1);
         let (commands, receiver) = mpsc::sync_channel(64);
         let worker_state = shared.clone();
+        let game = GameRequest {
+            root,
+            encoding,
+            media,
+            output: output_request,
+            translation: text
+                .map(|sink| crate::host::Translation::new(Arc::clone(&shared.services), sink)),
+        };
         let worker = thread::Builder::new()
             .name("lucifen".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(
-                        &root,
-                        encoding.as_deref().unwrap_or("cp932"),
-                        media,
-                        output_request,
-                        &worker_state,
-                        &ready,
-                        receiver,
-                    )
+                    run(game, &worker_state, &ready, receiver)
                 }))
                 .unwrap_or_else(|_| Err(failure(abi::PANICKED)));
                 if let Err(cause) = result {
@@ -579,24 +588,29 @@ unsafe extern "C" fn open(
     })
 }
 
-fn run(
-    root: &Path,
-    encoding: &str,
+struct GameRequest {
+    root: PathBuf,
+    encoding: Option<String>,
     media: Option<PathBuf>,
-    output_request: OutputRequest,
+    output: OutputRequest,
+    translation: Option<crate::host::Translation>,
+}
+
+fn run(
+    game: GameRequest,
     shared: &Shared,
     ready: &SyncSender<Result<abi::SurfaceInfo, NativeFailure>>,
     commands: Receiver<Command>,
 ) -> Result<(), NativeFailure> {
-    let mut host = Host::open(root).map_err(runtime_error)?;
-    host.set_text_encoding(encoding).map_err(runtime_error)?;
+    let mut host = Host::open(&game.root).map_err(runtime_error)?;
+    host.set_text_encoding(game.encoding.as_deref().unwrap_or("cp932"))
+        .map_err(runtime_error)?;
     host.configure_audio(shared.audio.clone());
     host.configure_window(Arc::clone(&shared.services));
-    host.configure_media(media);
+    host.configure_translation(game.translation);
+    host.configure_media(game.media);
     let (width, height) = host.display_size();
-    let raster = host
-        .configure_output(output_request)
-        .map_err(runtime_error)?;
+    let raster = host.configure_output(game.output).map_err(runtime_error)?;
     let info = surface_info(abi::Extent { width, height }, raster);
     info.validate().map_err(failure)?;
     shared

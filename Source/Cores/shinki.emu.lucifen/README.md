@@ -12,6 +12,12 @@ translated text already repacked into the matching `.LPK` archives. Changing the
 encoding does not make the core load loose `SCRIPT_CHS` files or Windows patch
 DLLs. Games and translation data are not distributed with the core.
 
+To translate story dialogue at runtime, enable a translation profile or text
+extension in Manager. Lucifen submits displayed dialogue and speaker names
+through the asynchronous host text extension. It keeps the script's dialogue
+pauses and voice resource names. Fast-forward, cancellation, and provider
+failure display the text from the installed game.
+
 For editions that request original installation media, set the advanced
 `media_root` option to the root of the mounted disc or media directory.
 Lucifen resolves the game's marker and setup paths inside that directory.

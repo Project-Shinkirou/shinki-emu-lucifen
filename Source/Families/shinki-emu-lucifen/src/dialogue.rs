@@ -295,6 +295,30 @@ pub(crate) struct MessageReveal {
 }
 
 impl MessageReveal {
+    pub(crate) fn segments(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(0)
+            .chain(self.pauses.iter().copied())
+            .zip(self.pauses.iter().copied().chain([self.text.len()]))
+            .map(|(start, end)| &self.text[start..end])
+    }
+
+    pub(crate) fn replace_segments(&mut self, replacements: &[Option<String>]) {
+        let mut text = String::new();
+        let mut boundaries = VecDeque::new();
+        for (index, (segment, replacement)) in self.segments().zip(replacements).enumerate() {
+            if index != 0 {
+                boundaries.push_back(text.len());
+            }
+            text.push_str(replacement.as_deref().unwrap_or(segment));
+        }
+        self.text = text;
+        self.pauses = boundaries;
+    }
+
+    pub(crate) fn start_at(&mut self, now: u32) {
+        self.next_ms = now;
+    }
+
     pub(crate) fn state(&self) -> i32 {
         self.state as i32
     }

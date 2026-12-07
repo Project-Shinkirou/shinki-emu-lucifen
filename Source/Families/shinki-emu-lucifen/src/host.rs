@@ -12,6 +12,9 @@ mod media;
 mod platform;
 mod preferences;
 mod selection;
+mod translation;
+
+pub(crate) use translation::Translation;
 
 pub struct Host {
     game: Game,
@@ -47,6 +50,7 @@ pub struct Host {
     backlog_enabled: bool,
     dialogue_enabled: bool,
     dialogue: crate::dialogue::Dialogue,
+    translation: Option<Translation>,
     fonts: BTreeMap<i32, Font>,
     font: Option<i32>,
     selection_colors: [u32; 3],
@@ -125,6 +129,7 @@ impl Host {
             backlog_enabled: false,
             dialogue_enabled: true,
             dialogue: crate::dialogue::Dialogue::default(),
+            translation: None,
             fonts: BTreeMap::new(),
             font: None,
             selection_colors: [0, 0xffff_ffff, 0x804c_7790],
@@ -177,49 +182,7 @@ impl Host {
         }
         let step = self.game.advance(budget)?;
         if matches!(step, Step::Yield | Step::Finished) {
-            self.update_lip_clips(self.timers.now());
-            self.graphics
-                .update_transitions(self.timers.now(), &mut self.random);
-            self.animations
-                .tick(self.timers.now(), &mut self.graphics)?;
-            self.strips
-                .tick(self.timers.now(), &mut self.graphics, &mut self.random);
-            self.effects
-                .tick(self.timers.now(), &mut self.graphics, &mut self.random);
-            if let Some(movie) = &mut self.movie
-                && let Some(frame) = movie.advance(self.timers.now(), self.audio.is_some())?
-            {
-                self.graphics.show_movie_frame(frame, movie.rect);
-            }
-            let confirm = self.input.action(4, true) != 0
-                || self.input.action(19, true) != 0
-                || self.input.mouse(0, true);
-            let skip = self.skip_key(false);
-            let skip_read_only = self.application_options.get(4, 1).unwrap_or(0) != 0;
-            for (handle, text) in
-                self.menu
-                    .tick_messages(self.timers.now(), confirm, skip, skip_read_only)
-            {
-                self.draw_scroll_text(handle, &text, true, None)?;
-            }
-            self.graphics.set_move_cursor(
-                (self.system_cursor == 5 && self.input.cursor_visible)
-                    .then_some(self.input.pointer),
-            );
-            if self.movie.is_some() || matches!(step, Step::Finished) {
-                self.graphics.present_display()?;
-            } else {
-                self.present_scene()?;
-            }
-            self.input.next_tick();
-            if let Some(audio) = &mut self.audio {
-                self.channels.mix(
-                    self.timers.now(),
-                    audio,
-                    &self.audio_control.stop,
-                    self.movie.as_mut(),
-                )?;
-            }
+            self.tick_presentation(matches!(step, Step::Finished))?;
         }
         let Step::Calling(call) = step else {
             return Ok(step);
@@ -241,17 +204,73 @@ impl Host {
         if call.function == 24 && self.arg(call, 0)?.integer()? == 0 && self.open_preferences()? {
             return Ok(Step::Yield);
         }
-        let result = self.call(call).map_err(|error| {
+        let result = if matches!(call.function, 762 | 763) {
+            self.show_message_window(call)
+                .map(|value| value.map(Word::Integer))
+        } else {
+            self.call(call)
+        };
+        let result = result.map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("Lucifen native call {}: {error}", call.function),
             )
         })?;
         let Some(result) = result else {
+            if call.function == 762 {
+                self.tick_presentation(false)?;
+                return Ok(Step::Yield);
+            }
             return Ok(step);
         };
         self.game.vm_mut().complete_call(result)?;
         Ok(Step::BudgetExhausted)
+    }
+
+    fn tick_presentation(&mut self, finished: bool) -> io::Result<()> {
+        self.update_lip_clips(self.timers.now());
+        self.graphics
+            .update_transitions(self.timers.now(), &mut self.random);
+        self.animations
+            .tick(self.timers.now(), &mut self.graphics)?;
+        self.strips
+            .tick(self.timers.now(), &mut self.graphics, &mut self.random);
+        self.effects
+            .tick(self.timers.now(), &mut self.graphics, &mut self.random);
+        if let Some(movie) = &mut self.movie
+            && let Some(frame) = movie.advance(self.timers.now(), self.audio.is_some())?
+        {
+            self.graphics.show_movie_frame(frame, movie.rect);
+        }
+        let confirm = self.input.action(4, true) != 0
+            || self.input.action(19, true) != 0
+            || self.input.mouse(0, true);
+        let skip = self.skip_key(false);
+        let skip_read_only = self.application_options.get(4, 1).unwrap_or(0) != 0;
+        for (handle, text) in
+            self.menu
+                .tick_messages(self.timers.now(), confirm, skip, skip_read_only)
+        {
+            self.draw_scroll_text(handle, &text, true, None)?;
+        }
+        self.graphics.set_move_cursor(
+            (self.system_cursor == 5 && self.input.cursor_visible).then_some(self.input.pointer),
+        );
+        if self.movie.is_some() || finished {
+            self.graphics.present_display()?;
+        } else {
+            self.present_scene()?;
+        }
+        self.input.next_tick();
+        if let Some(audio) = &mut self.audio {
+            self.channels.mix(
+                self.timers.now(),
+                audio,
+                &self.audio_control.stop,
+                self.movie.as_mut(),
+            )?;
+        }
+        Ok(())
     }
 
     pub fn game(&self) -> &Game {
@@ -277,6 +296,10 @@ impl Host {
         if services.window.is_some() {
             self.window = Some(platform::Window::new(services));
         }
+    }
+
+    pub(crate) fn configure_translation(&mut self, translation: Option<Translation>) {
+        self.translation = translation;
     }
 
     pub(crate) fn configure_media(&mut self, path: Option<std::path::PathBuf>) {
@@ -2987,7 +3010,6 @@ impl Host {
                 }
             }
             761 => i32::from(!self.menu.is_message_window(self.arg(call, 0)?.integer()?)),
-            762 | 763 => self.show_message_window(call)?,
             764 => {
                 let handle = self.arg(call, 0)?.integer()?;
                 let mode = self.arg(call, 1)?.integer()? as u8;
@@ -3472,35 +3494,61 @@ impl Host {
         keys.into_iter().any(|key| self.input.key(key, edge))
     }
 
-    fn show_message_window(&mut self, call: NativeCall) -> io::Result<i32> {
+    fn show_message_window(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
         let handle = self.arg(call, 0)?.integer()?;
         if !self.menu.is_message_window(handle) {
-            return Ok(-1);
+            return Ok(Some(-1));
         }
         let Some(packet) = &self.dialogue.packet else {
-            return Ok(1);
+            return Ok(Some(1));
         };
         let paced = call.function == 762;
-        let advance_read = if paced {
-            self.arg(call, 1)?.integer()? != 0
-                && packet.previously_seen
-                && self.application_options.get(1, 4).unwrap_or(0) != 0
-                && (self.input.action(4, false) != 0
-                    || self.input.action(19, false) != 0
-                    || self.input.mouse(0, true))
-        } else {
-            false
+        let advance_read = paced
+            && self.arg(call, 1)?.integer()? != 0
+            && packet.previously_seen
+            && self.application_options.get(1, 4).unwrap_or(0) != 0
+            && (self.input.action(4, false) != 0
+                || self.input.action(19, false) != 0
+                || self.input.mouse(0, true));
+        let skip = advance_read
+            || (self.skip_key(false)
+                && (packet.previously_seen
+                    || self.application_options.get(4, 1).unwrap_or(0) == 0));
+        let companion = self.menu.message_companion(handle);
+        let speaker = || {
+            companion.map_or_else(String::new, |_| {
+                let name = packet
+                    .speaker_part(1, self.text_encoding)
+                    .unwrap_or_default();
+                self.text_encoding
+                    .decode_without_bom_handling(name)
+                    .0
+                    .into_owned()
+            })
         };
-        self.menu.set_message_automatic(handle, advance_read);
-        if let Some(address) = packet.address {
-            self.dialogue.seen.insert(address);
-        }
-        let (text, reveal) = if paced {
-            let offset = if packet.previously_seen { 2 } else { 0 };
-            let immediate = self.application_options.get(1, offset).unwrap_or(0) != 0;
-            let delay = self.application_options.get(1, offset + 1).unwrap_or(30) as u32;
+        let (text, reveal, speaker) = if paced {
             let now = self.timers.now();
-            let mut reveal = packet.reveal(self.text_encoding, now, delay, immediate)?;
+            let line = if let Some(translation) = &mut self.translation
+                && translation.is_pending()
+            {
+                translation.poll(skip)
+            } else {
+                let offset = if packet.previously_seen { 2 } else { 0 };
+                let immediate = self.application_options.get(1, offset).unwrap_or(0) != 0;
+                let delay = self.application_options.get(1, offset + 1).unwrap_or(30) as u32;
+                let line = (
+                    packet.reveal(self.text_encoding, now, delay, immediate)?,
+                    speaker(),
+                );
+                match &mut self.translation {
+                    Some(translation) if !skip => translation.submit(line),
+                    _ => Some(line),
+                }
+            };
+            let Some((mut reveal, speaker)) = line else {
+                return Ok(None);
+            };
+            reveal.start_at(now);
             let text = if advance_read {
                 reveal
                     .tick(now, false, true, false)
@@ -3509,21 +3557,21 @@ impl Host {
             } else {
                 String::new()
             };
-            (text, Some(reveal))
+            (text, Some(reveal), speaker)
         } else {
             let bytes = packet.message_text(self.text_encoding)?;
-            (self.decode_text(&bytes).into_owned(), None)
+            (self.decode_text(&bytes).into_owned(), None, speaker())
         };
-        self.menu.set_message_reveal(handle, reveal);
-        if let Some((companion, alignment)) = self.menu.message_companion(handle) {
-            let name = packet
-                .speaker_part(1, self.text_encoding)
-                .unwrap_or_default();
-            let name = self.decode_text(name).into_owned();
-            self.draw_scroll_text(companion, &name, true, Some(alignment))?;
-            self.graphics.show_texture(companion, !name.is_empty());
+        if let Some(address) = packet.address {
+            self.dialogue.seen.insert(address);
         }
-        self.draw_scroll_text(handle, &text, true, None)
+        self.menu.set_message_automatic(handle, advance_read);
+        self.menu.set_message_reveal(handle, reveal);
+        if let Some((companion, alignment)) = companion {
+            self.draw_scroll_text(companion, &speaker, true, Some(alignment))?;
+            self.graphics.show_texture(companion, !speaker.is_empty());
+        }
+        self.draw_scroll_text(handle, &text, true, None).map(Some)
     }
 
     fn fade_in_sound(&mut self, call: NativeCall) -> io::Result<i32> {
