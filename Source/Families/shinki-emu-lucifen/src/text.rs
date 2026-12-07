@@ -159,6 +159,13 @@ impl Text {
         width: u32,
         wrap: WrapPolicy,
     ) -> io::Result<Arc<TextLayoutResult>> {
+        // Script dialogs use Windows paragraph breaks. The SDK indexes source
+        // text by LF while its shaper also recognizes CR as a paragraph break.
+        let text = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         let families = match font.family.as_str() {
             JP => [JP, SC],
             SC => [SC, JP],

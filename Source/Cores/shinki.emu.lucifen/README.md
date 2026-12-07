@@ -17,6 +17,9 @@ launcher controls and their sound registration on the affected script layout.
 The option defaults to off. Named AfterStory scenes use the separate TOB0
 execution path, which still requires an interpreter.
 
+The earlier script ABI writes core-managed `shinkiemu-slot-*.sav` records.
+Prelude's original Windows slot format is separate.
+
 Keep the default `cp932` setting for original Japanese archives. `gbk` is for
 translated text already repacked into the matching `.LPK` archives. Changing the
 encoding does not make the core load loose `SCRIPT_CHS` files or Windows patch

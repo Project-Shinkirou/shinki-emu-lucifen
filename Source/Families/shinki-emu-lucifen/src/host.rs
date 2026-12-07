@@ -4983,17 +4983,43 @@ impl Host {
         Ok(0)
     }
 
+    fn slot_file_name(&self, group: i32, slot: i32) -> Option<String> {
+        if !(0..=99).contains(&group) || !(0..=99).contains(&slot) {
+            return None;
+        }
+        let name = if self.bootstrap.layout == crate::app::NativeLayout::Earlier {
+            format!("shinkiemu-slot-{group:02}-{slot:02}.sav")
+        } else {
+            format!("DATA{group:02}{slot:02}.SAV")
+        };
+        Some(name)
+    }
+
+    fn slot_config_group(&self, group: i32) -> i32 {
+        if self.bootstrap.layout != crate::app::NativeLayout::Earlier {
+            return group;
+        }
+        match group {
+            0 => 10,
+            1 => 11,
+            _ => -1,
+        }
+    }
+
     fn existing_slot_name(&self, group: i32, slot: i32) -> io::Result<Option<String>> {
         if slot >= 0 {
-            return Ok(slot_file_name(group, slot));
+            return Ok(self.slot_file_name(group, slot));
         }
-        let Some((head, first)) = self.application_options.slot_ring(group) else {
+        let Some((head, first)) = self
+            .application_options
+            .slot_ring(self.slot_config_group(group))
+        else {
             return Ok(None);
         };
         let length = 10 - first;
         for distance in 1..=length {
             let slot = (head - first - distance).rem_euclid(length) + first;
-            let name = slot_file_name(group, slot).unwrap();
+            let name = self.slot_file_name(group, slot).unwrap();
             if self.system.save_root.join(&name).try_exists()? {
                 return Ok(Some(name));
             }
@@ -5002,6 +5028,11 @@ impl Host {
     }
 
     fn slot_signature(&mut self) -> io::Result<[u8; 4]> {
+        if self.bootstrap.layout == crate::app::NativeLayout::Earlier {
+            // This ABI uses a different native slot header. The core stores
+            // its own versioned slot record under a separate filename.
+            return Ok(*b"LSF1");
+        }
         if let Some(signature) = self.slot_signature {
             return Ok(signature);
         }
@@ -5059,7 +5090,7 @@ impl Host {
         };
         if call.function == 47 {
             let Some(target) =
-                slot_file_name(self.arg(call, 2)?.integer()?, self.arg(call, 3)?.integer()?)
+                self.slot_file_name(self.arg(call, 2)?.integer()?, self.arg(call, 3)?.integer()?)
             else {
                 return Ok(3);
             };
@@ -5139,40 +5170,13 @@ impl Host {
 
         let group = self.arg(call, 0)?.integer()?;
         let slot = self.arg(call, 1)?.integer()?;
-        let open = |slot| {
-            File::open(
-                self.system
-                    .save_root
-                    .join(format!("DATA{group:02}{slot:02}.SAV")),
-            )
-        };
-        let mut file = if slot >= 0 {
-            if !(0..=99).contains(&group) || slot > 99 {
-                return Ok(-1);
-            }
-            match open(slot) {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(-1),
-                Err(error) => return Err(error),
-            }
-        } else if let Some((latest, first)) = self.application_options.slot_ring(group) {
-            let mut file = None;
-            let count = 10 - first;
-            for step in 1..=count {
-                let slot = first + (latest - first - step).rem_euclid(count);
-                match open(slot) {
-                    Ok(candidate) => {
-                        file = Some(candidate);
-                        break;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            let Some(file) = file else { return Ok(-1) };
-            file
-        } else {
+        let Some(name) = self.existing_slot_name(group, slot)? else {
             return Ok(-1);
+        };
+        let mut file = match File::open(self.system.save_root.join(name)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(-1),
+            Err(error) => return Err(error),
         };
         let mut bytes = vec![0; SaveSlotPreview::SIZE];
         if let Err(error) = file.read_exact(&mut bytes) {
@@ -5222,11 +5226,12 @@ impl Host {
         use shinki_emu_lucifen_formats::{SaveSlot, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
         let group = self.arg(call, 0)?.integer()?;
         let requested = self.arg(call, 1)?.integer()?;
+        let config_group = self.slot_config_group(group);
         let ring = (requested < 0)
-            .then(|| self.application_options.slot_ring(group))
+            .then(|| self.application_options.slot_ring(config_group))
             .flatten();
         let index = ring.map_or(requested, |(head, first)| head.clamp(first, 9));
-        let Some(name) = slot_file_name(group, index) else {
+        let Some(name) = self.slot_file_name(group, index) else {
             return Ok(-1);
         };
         let signature = self.slot_signature()?;
@@ -5269,7 +5274,7 @@ impl Host {
         self.write_save_file(&name, &slot.encode()?)?;
         let next = ring.map(|(_, first)| if index == 9 { first } else { index + 1 });
         let mut application_options = self.application_options.clone();
-        application_options.record_slot_write(group, index, next);
+        application_options.record_slot_write(config_group, index, next);
         self.write_save_file("APP_CFG.DAT", &application_options.encode())?;
         self.application_options = application_options;
         Ok(0)
@@ -5675,11 +5680,6 @@ fn spaced_line_width(layout: &TextLayoutResult, line: &LayoutLine, spacing: [i32
     })
 }
 
-fn slot_file_name(group: i32, slot: i32) -> Option<String> {
-    ((0..=99).contains(&group) && (0..=99).contains(&slot))
-        .then(|| format!("DATA{group:02}{slot:02}.SAV"))
-}
-
 fn slot_date(modified: std::time::SystemTime) -> String {
     let modified = time::OffsetDateTime::from(modified);
     let local = time::UtcOffset::local_offset_at(modified).unwrap_or(time::UtcOffset::UTC);
@@ -5750,6 +5750,15 @@ mod tests {
             antialias: true,
         };
         let engine = Text::open(false).unwrap();
+        for separator in ["\r", "\r\n"] {
+            let layout = engine.shape(&font, format!("甲{separator}乙"), 64).unwrap();
+            let lines: Vec<_> = layout
+                .shaped_runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.line))
+                .collect();
+            assert_eq!(lines, [0, 1]);
+        }
         let layout = engine.shape(&font, "OO\nOO".into(), 64).unwrap();
         let original = engine
             .rasterize(Arc::clone(&layout), [0, 0], [0, 0])
