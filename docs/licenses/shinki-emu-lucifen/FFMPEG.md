@@ -30,3 +30,8 @@ Historical ShinkiEMU fonts and media fixtures are kept as Git LFS pointers in th
    ```
 
 5. Windows and Linux use shared FFmpeg libraries. Replace the FFmpeg files as a set in a local copy of the extracted package, using the matching vcpkg triplet's `bin` (Windows) or `lib` (Linux) directory. On Linux, resolve symlinks to their files, keep the package's SONAME basenames, and restore `$ORIGIN` with `patchelf --set-rpath '$ORIGIN'`. macOS and Android link FFmpeg statically: replace the entire core library with the rebuilt dylib or `.so` under `Core/target/TARGET/release/`. On macOS set its ID with `install_name_tool -id @rpath/libshinki_emu_lucifen.dylib` and apply `codesign --force --sign -`. Fully quit and restart the host to load the local replacement. The official ZIP and its hashes describe the original bytes.
+
+
+For iOS device packages, use Xcode and set `IPHONEOS_DEPLOYMENT_TARGET=16.0` before the locked build. Place the rebuilt dylib at `Frameworks/shinki.emu.lucifen.framework/shinki.emu.lucifen` and sign the framework and app using the app's signing procedure.
+
+For OpenHarmony packages, use the DevEco native SDK recorded by the build and set `OHOS_SDK_NATIVE`. Use the Cargo linker, response file, and target environment from the pinned CoreKit `tools/core-ci/build_first_party_ohos.py --dry-run` plan. Apply the recorded SONAME linker argument, then reassemble and sign the HAP with the rebuilt library.

@@ -25,6 +25,8 @@ TRIPLETS = {
     "x86_64-unknown-linux-gnu": "x64-linux-dynamic",
     "x86_64-apple-darwin": "x64-osx",
     "aarch64-apple-darwin": "arm64-osx",
+    "aarch64-apple-ios": "arm64-ios",
+    "aarch64-unknown-linux-ohos": "arm64-ohos",
     "aarch64-linux-android": "arm64-android-ffmpeg",
     "x86_64-linux-android": "x64-android-ffmpeg",
 }
@@ -193,9 +195,14 @@ def collect(args):
     if target.endswith("-windows-msvc"):
         toolchain["MSVC"] = os.environ["VCToolsVersion"]
         toolchain["Windows SDK"] = os.environ["WindowsSDKVersion"]
-    elif target.endswith("-apple-darwin"):
-        toolchain.update({"Xcode": run("xcodebuild", "-version"), "macOS SDK": run("xcrun", "--show-sdk-version"),
-                          "Clang": run("xcrun", "clang", "--version")})
+    elif "-apple-" in target:
+        sdk = "iphoneos" if target.endswith("-apple-ios") else "macosx"
+        toolchain.update({"Xcode": run("xcodebuild", "-version"),
+                          f"{sdk} SDK": run("xcrun", "--sdk", sdk, "--show-sdk-version"),
+                          "Clang": run("xcrun", "--sdk", sdk, "clang", "--version")})
+    elif target.endswith("-linux-ohos"):
+        sdk = Path(os.environ["OHOS_SDK_NATIVE"])
+        toolchain["Clang"] = run(str(sdk / "llvm/bin/clang.exe"), "--version")
     elif target.endswith("-linux-gnu"):
         toolchain["C compiler"] = run("cc", "--version")
     else:

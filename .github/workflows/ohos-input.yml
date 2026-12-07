@@ -1,4 +1,4 @@
-name: Lucifen OpenHarmony input
+name: Lucifen OpenHarmony core
 on:
   workflow_dispatch:
     inputs:
@@ -10,14 +10,109 @@ on:
         description: Retain the input as a private Actions artifact
         default: false
         type: boolean
+  workflow_call:
+    inputs:
+      version:
+        description: Verified owner release tag
+        required: true
+        type: string
+      upload:
+        description: Retain the signed input from a private manual run
+        default: false
+        type: boolean
 permissions:
   contents: read
 jobs:
   prepare:
-    if: github.repository == 'Project-Shinkirou/shinki-emu-lucifen'
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@3b1d6e97dcfae94a6fa7b2991014cf89ea9059e9
-    with:
-      corekit-rev: 3b1d6e97dcfae94a6fa7b2991014cf89ea9059e9
-      kind: lucifen
-      version: ${{ inputs.version }}
-      upload: ${{ inputs.upload }}
+    if: >-
+      github.repository == 'Project-Shinkirou/shinki-emu-lucifen' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        (github.event.repository.private || github.ref_protected)) ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created &&
+        inputs.version == github.ref_name))
+    runs-on: ${{ fromJSON('["self-hosted","Windows","X64","shinki-ohos"]') }}
+    timeout-minutes: 180
+    env:
+      COREKIT_REV: 3b1d6e97dcfae94a6fa7b2991014cf89ea9059e9
+      CORE_KIND: lucifen
+      CORE_VERSION: ${{ inputs.version }}
+      OHOS_SDK_NATIVE: ${{ vars.OHOS_SDK_NATIVE }}
+      RUSTUP_TOOLCHAIN: '1.99.1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: producer
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU-CoreKit
+          ref: 3b1d6e97dcfae94a6fa7b2991014cf89ea9059e9
+          path: CoreKit
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify toolchain and link the owning core
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:COREKIT_REV -cnotmatch '^[0-9a-f]{40}$') { throw 'CoreKit requires an exact SHA' }
+          if ((git -C producer rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Wrong producer checkout' }
+          if ((git -C CoreKit rev-parse HEAD).Trim() -cne $env:COREKIT_REV) { throw 'Wrong CoreKit checkout' }
+          if (-not $env:OHOS_SDK_NATIVE) { throw 'Configure OHOS_SDK_NATIVE on the DevEco runner' }
+          cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
+          $tools = Join-Path $env:RUNNER_TEMP "shinki-ohos-tools-$env:GITHUB_RUN_ID"
+          $out = Join-Path $env:RUNNER_TEMP "shinki-ohos-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          cargo build --locked --manifest-path CoreKit/Cargo.toml -p shinki-emu-core-closure --target-dir $tools
+          "CORE_OHOS_INPUT=$out" >> $env:GITHUB_ENV
+          python -B CoreKit/tools/core-ci/build_first_party_ohos.py --kind $env:CORE_KIND --workflow --source producer --corekit-rev $env:COREKIT_REV --version $env:CORE_VERSION --out $out --closure-tool (Join-Path $tools 'debug/shinki-emu-core-closure.exe')
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.upload && github.event.repository.private
+        with:
+          name: ohos-input-lucifen-${{ github.sha }}
+          path: ${{ env.CORE_OHOS_INPUT }}/artifact/
+          if-no-files-found: error
+      - name: Package the OpenHarmony release input
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = $env:CORE_OHOS_INPUT
+          $target = 'aarch64-unknown-linux-ohos'
+          $commit = $env:GITHUB_SHA
+          $repo = "https://github.com/$env:GITHUB_REPOSITORY"
+          Push-Location producer
+          try {
+            python -B .github/scripts/ffmpeg_source.py --source . --target $target `
+              --source-repo $repo --source-commit $commit `
+              --provider-repo https://github.com/Project-Shinkirou/ShinkiEMU `
+              --provider-commit 13db5b7b17620d52ae85427fbc5a20f45bc65213 --corekit-commit $env:COREKIT_REV `
+              --instructions docs/licenses/shinki-emu-lucifen/FFMPEG.md `
+              --cargo-messages "$out/cargo.jsonl" --closure "$out/closure.json"
+          } finally {
+            Pop-Location
+          }
+          python -B CoreKit/tools/core-ci/stage_core.py --source producer --repo $repo --commit $commit `
+            --version $env:CORE_VERSION --target $target --mode signed-input --plugin-id shinki.emu.lucifen `
+            --producer shinki-emu-lucifen --library-package shinki-emu-core-shinki-emu-lucifen `
+            --cargo-messages "$out/cargo.jsonl" --closure "$out/closure.json" --output "$out/release-input"
+          $payload = "$out/release-input/$target/shinki.emu.lucifen"
+          $manifest = Get-Content -Raw -LiteralPath "$payload/core.json" | ConvertFrom-Json
+          $exports = & (Join-Path $env:OHOS_SDK_NATIVE 'llvm/bin/llvm-nm.exe') --dynamic --defined-only "$payload/$($manifest.library)"
+          if (-not ($exports -cmatch ' T shinki_emu_query$')) { throw 'Missing OHOS shinki_emu_query export' }
+          python -B producer/.github/scripts/mobile-package.py --corekit CoreKit package `
+            --source producer --stage "$out/release-input" --target aarch64-unknown-linux-ohos `
+            --plugin-id shinki.emu.lucifen --producer shinki-emu-lucifen --library-package shinki-emu-core-shinki-emu-lucifen `
+            --cargo-messages "$out/cargo.jsonl" --closure "$out/closure.json" --output "$out/mobile-zip"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: standalone-shinki.emu.lucifen-aarch64-unknown-linux-ohos
+          path: ${{ env.CORE_OHOS_INPUT }}/mobile-zip/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

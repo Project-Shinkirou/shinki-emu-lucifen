@@ -3,6 +3,15 @@ use std::{env, error::Error, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     let target = env::var("TARGET")?;
+    if matches!(
+        target.as_str(),
+        "aarch64-apple-ios" | "aarch64-apple-ios-sim" | "x86_64-apple-ios"
+    ) {
+        println!(
+            "cargo:rustc-link-arg-cdylib=-Wl,-install_name,@rpath/shinki.emu.lucifen.framework/shinki.emu.lucifen"
+        );
+        return Ok(());
+    }
     if target == "x86_64-unknown-linux-gnu" {
         println!("cargo:rustc-link-arg-cdylib=-Wl,-rpath,$ORIGIN");
         return Ok(());
