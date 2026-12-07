@@ -26,6 +26,8 @@ const FORMATS: &[abi::Bytes] = &[abi::Bytes::from_static(FORMAT_ID.as_bytes())];
 const TEXT_ENCODING: &str = "text_encoding";
 const MEDIA_ROOT: &str = "media_root";
 const DEFAULT_HARDWARE_COMPOSITING: bool = true;
+const SKIP_LAUNCHER_VALIDATION: &str = "skip_launcher_validation";
+const SKIP_LEGACY_SYSTEM_UI: &str = "skip_legacy_system_ui";
 const HARDWARE_COMPOSITING: &str = "hardware_compositing";
 #[cfg(not(target_env = "ohos"))]
 const HEADLESS_AUDIO_DEVICE: &str = "headless_audio_device";
@@ -110,6 +112,58 @@ const CONFIGURATION: &[abi::ConfigField] = &[
         choice_count: 0,
         description: abi::Bytes::from_static(
             b"Directory at the root of the original game media, if requested by the game.",
+        ),
+        choice_labels: std::ptr::null(),
+        step: 0.0,
+        unit: abi::Bytes::EMPTY,
+    },
+    abi::ConfigField {
+        id: abi::Bytes::from_static(SKIP_LAUNCHER_VALIDATION.as_bytes()),
+        label: abi::Bytes::from_static(b"Skip Windows launcher validation"),
+        group: abi::Bytes::from_static(b"Installation"),
+        default_value: abi::ConfigValue {
+            kind: abi::VALUE_BOOL,
+            reserved: 0,
+            integer: 0,
+            number: 0.0,
+            text: abi::Bytes::EMPTY,
+        },
+        integer_min: 0,
+        integer_max: 0,
+        number_min: 0.0,
+        number_max: 0.0,
+        max_bytes: 0,
+        flags: abi::CONFIG_FLAG_ADVANCED,
+        choices: std::ptr::null(),
+        choice_count: 0,
+        description: abi::Bytes::from_static(
+            b"Use the startup identifier in the original script when the Windows launcher is unavailable.",
+        ),
+        choice_labels: std::ptr::null(),
+        step: 0.0,
+        unit: abi::Bytes::EMPTY,
+    },
+    abi::ConfigField {
+        id: abi::Bytes::from_static(SKIP_LEGACY_SYSTEM_UI.as_bytes()),
+        label: abi::Bytes::from_static(b"Skip legacy system controls"),
+        group: abi::Bytes::from_static(b"Installation"),
+        default_value: abi::ConfigValue {
+            kind: abi::VALUE_BOOL,
+            reserved: 0,
+            integer: 0,
+            number: 0.0,
+            text: abi::Bytes::EMPTY,
+        },
+        integer_min: 0,
+        integer_max: 0,
+        number_min: 0.0,
+        number_max: 0.0,
+        max_bytes: 0,
+        flags: abi::CONFIG_FLAG_ADVANCED,
+        choices: std::ptr::null(),
+        choice_count: 0,
+        description: abi::Bytes::from_static(
+            b"Skip registration and polling of controls supplied by the original launcher.",
         ),
         choice_labels: std::ptr::null(),
         step: 0.0,
@@ -459,6 +513,8 @@ unsafe extern "C" fn open(
         let text = unsafe { request.async_text() }.map_err(failure)?;
         let mut encoding = None;
         let mut media = None;
+        let mut skip_launcher_validation = false;
+        let mut skip_legacy_system_ui = false;
         #[cfg(not(target_env = "ohos"))]
         let mut null_audio = false;
         let mut hardware = DEFAULT_HARDWARE_COMPOSITING;
@@ -467,6 +523,12 @@ unsafe extern "C" fn open(
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
                 (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
                     media = Some(PathBuf::from(value));
+                }
+                (SKIP_LAUNCHER_VALIDATION, ConfigValue::Bool(value)) => {
+                    skip_launcher_validation = value;
+                }
+                (SKIP_LEGACY_SYSTEM_UI, ConfigValue::Bool(value)) => {
+                    skip_legacy_system_ui = value;
                 }
                 (HARDWARE_COMPOSITING, ConfigValue::Bool(value)) => hardware = value,
                 #[cfg(not(target_env = "ohos"))]
@@ -536,6 +598,8 @@ unsafe extern "C" fn open(
             root,
             encoding,
             media,
+            skip_launcher_validation,
+            skip_legacy_system_ui,
             output: output_request,
             translation: text
                 .map(|sink| crate::host::Translation::new(Arc::clone(&shared.services), sink)),
@@ -590,6 +654,8 @@ struct GameRequest {
     root: PathBuf,
     encoding: Option<String>,
     media: Option<PathBuf>,
+    skip_launcher_validation: bool,
+    skip_legacy_system_ui: bool,
     output: OutputRequest,
     translation: Option<crate::host::Translation>,
 }
@@ -607,6 +673,7 @@ fn run(
     host.configure_window(Arc::clone(&shared.services));
     host.configure_translation(game.translation);
     host.configure_media(game.media);
+    host.configure_launcher(game.skip_launcher_validation, game.skip_legacy_system_ui);
     let (width, height) = host.display_size();
     let raster = host.configure_output(game.output).map_err(runtime_error)?;
     let info = surface_info(abi::Extent { width, height }, raster);

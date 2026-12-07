@@ -1,6 +1,11 @@
 use object::{Object, ObjectSection};
 use std::{collections::BTreeSet, fs, io, path::Path};
 
+mod bootstrap;
+mod pe_version;
+
+pub(crate) use bootstrap::{Bootstrap, NativeLayout};
+
 const MAX_APPLICATION_BYTES: u64 = 64 * 1024 * 1024;
 const APP_CONFIG_MARKER: &[u8] = b"SCRIPT\\LL_APP.INF\0";
 
@@ -40,38 +45,84 @@ impl System {
     }
 }
 
-/// The native path query's selector zero returns the application binary's
-/// build identifier. Read it from the executable's data section so the
-/// script still performs its original check against independently supplied data.
-pub(crate) fn build_id(root: &Path) -> io::Result<Vec<u8>> {
+/// Match the startup identity with a readable launcher GUID, or bind the
+/// script's identifier to a launcher whose PE version resource matches LL_APP.INF.
+pub(crate) fn build_id(
+    root: &Path,
+    identifier: Option<[u8; 38]>,
+    app_info: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut ids = BTreeSet::new();
-    read_applications(root, |image| {
-        if let Some(section) = image.section_by_name(".data") {
-            for data in section.data().map_err(io::Error::other)?.windows(39) {
-                if data[38] == 0 && guid(&data[..38]) {
-                    ids.insert(data[..38].to_vec());
+    let title = application_title(app_info);
+    let mut title_matches = 0;
+    let mut direct_launchers = 0;
+    read_executables(root, |executable| {
+        if has_app_config_marker(executable)
+            && let Ok(image) = object::File::parse(executable)
+            && image.format() == object::BinaryFormat::Pe
+        {
+            direct_launchers += 1;
+            for section in [".data", ".rdata"]
+                .into_iter()
+                .filter_map(|name| image.section_by_name(name))
+            {
+                for data in section.data().map_err(io::Error::other)?.windows(39) {
+                    let candidate: [u8; 38] = data[..38].try_into().unwrap();
+                    if data[38] == 0 && bootstrap::is_identifier(&candidate) {
+                        ids.insert(candidate);
+                    }
                 }
             }
+        } else if title
+            .as_ref()
+            .is_some_and(|title| pe_version::descriptions(executable).contains(title.as_ref()))
+        {
+            title_matches += 1;
         }
         Ok(())
     })?;
-    match ids.len() {
-        1 => Ok(ids.pop_first().unwrap()),
-        0 => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Lucifen application build identifier is missing",
-        )),
-        _ => Err(io::Error::new(
+    let selected = match (identifier, direct_launchers, title_matches, ids.len()) {
+        (Some(expected), _, _, _) if ids.contains(&expected) => Some(expected),
+        (Some(expected), 0, 1, 0) => Some(expected),
+        (None, _, _, 1) => ids.pop_first(),
+        _ => None,
+    };
+    selected.map(|id| id.to_vec()).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidData,
-            "Lucifen application build identifier is ambiguous",
-        )),
-    }
+            "Lucifen launcher and script identity could not be matched",
+        )
+    })
+}
+
+fn application_title(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    let (&length, tail) = bytes.strip_prefix(&[1, 0, 0])?.split_first()?;
+    let title = tail.get(..usize::from(length))?.strip_suffix(&[0])?;
+    encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(title)
+}
+
+fn has_app_config_marker(executable: &[u8]) -> bool {
+    executable
+        .windows(APP_CONFIG_MARKER.len())
+        .any(|bytes| bytes.eq_ignore_ascii_case(APP_CONFIG_MARKER))
 }
 
 fn read_applications(
     root: &Path,
     mut visit: impl FnMut(&object::File<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
+    read_executables(root, |executable| {
+        if has_app_config_marker(executable)
+            && let Ok(image) = object::File::parse(executable)
+            && image.format() == object::BinaryFormat::Pe
+        {
+            visit(&image)?;
+        }
+        Ok(())
+    })
+}
+
+fn read_executables(root: &Path, mut visit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
@@ -83,18 +134,7 @@ fn read_applications(
         {
             continue;
         }
-        let executable = fs::read(path)?;
-        let Ok(image) = object::File::parse(executable.as_slice()) else {
-            continue;
-        };
-        if image.format() != object::BinaryFormat::Pe
-            || !executable
-                .windows(APP_CONFIG_MARKER.len())
-                .any(|bytes| bytes.eq_ignore_ascii_case(APP_CONFIG_MARKER))
-        {
-            continue;
-        }
-        visit(&image)?;
+        visit(&fs::read(path)?)?;
     }
     Ok(())
 }
@@ -191,15 +231,6 @@ pub(crate) fn slot_signature(root: &Path) -> io::Result<[u8; 4]> {
             "Lucifen native save signature is ambiguous",
         )),
     }
-}
-
-fn guid(bytes: &[u8]) -> bool {
-    bytes.iter().enumerate().all(|(index, byte)| match index {
-        0 => *byte == b'{',
-        9 | 14 | 19 | 24 => *byte == b'-',
-        37 => *byte == b'}',
-        _ => byte.is_ascii_hexdigit(),
-    })
 }
 
 pub(crate) struct UserConfig {

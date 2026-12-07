@@ -33,6 +33,11 @@ pub(crate) enum MotionMode {
     Opacity,
     Position,
     SourceOffset,
+    Extent {
+        anchor: [u8; 2],
+        fixed_origin: bool,
+        opacity: bool,
+    },
 }
 
 pub(crate) struct Motion {
@@ -49,6 +54,7 @@ pub(crate) struct Motion {
 
 struct MovingSprite {
     motion: Motion,
+    origin: [i32; 2],
     started: u32,
     paused_at: Option<u32>,
     curve: Vec<[f64; 2]>,
@@ -72,6 +78,37 @@ impl MovingSprite {
             }
             MotionMode::SourceOffset => {
                 gfx.move_texture_source(self.motion.texture, position);
+            }
+            MotionMode::Extent {
+                anchor,
+                fixed_origin,
+                opacity: animate_opacity,
+            } => {
+                let texture = self.motion.texture;
+                let mut origin = if fixed_origin {
+                    self.origin
+                } else {
+                    let Some((origin, _, _)) = gfx.texture_state(texture) else {
+                        return;
+                    };
+                    origin
+                };
+                let extent = position.map(|size| size.max(1));
+                for axis in 0..2 {
+                    let difference =
+                        self.motion.path[0].position[axis].saturating_sub(extent[axis]);
+                    let shift = match anchor[axis] {
+                        1 => difference >> 1,
+                        2 => difference,
+                        _ => 0,
+                    };
+                    origin[axis] = origin[axis].saturating_add(shift);
+                }
+                gfx.stretch_texture(texture, Some((origin, extent)));
+                if animate_opacity {
+                    gfx.texture_opacity(texture, opacity);
+                }
+                return;
             }
         }
         gfx.texture_opacity(self.motion.texture, opacity);
@@ -358,20 +395,37 @@ impl Animations {
         if motion.path.is_empty() || motion.curve && motion.path.len() < 2 {
             return Ok(0);
         }
-        let position = if matches!(motion.mode, MotionMode::SourceOffset) {
-            source_offset
-        } else {
-            position
+        let start = match motion.mode {
+            MotionMode::SourceOffset => source_offset,
+            MotionMode::Extent { .. } => {
+                let Some([left, top, right, bottom]) = gfx.texture_bounds(motion.texture) else {
+                    return Ok(0);
+                };
+                [right.saturating_sub(left), bottom.saturating_sub(top)]
+            }
+            _ => position,
         };
-        motion.path.insert(0, MotionPoint { position, opacity });
+        motion.path.insert(
+            0,
+            MotionPoint {
+                position: start,
+                opacity,
+            },
+        );
         let curve = if motion.curve {
             spline(&motion.path)
         } else {
             Vec::new()
         };
+        let task_type = if matches!(motion.mode, MotionMode::Extent { .. }) {
+            12005
+        } else {
+            12003
+        } + i32::from(gfx.is_overlay(motion.texture));
         let moving = MovingSprite {
-            task_type: 12003 + i32::from(gfx.is_overlay(motion.texture)),
+            task_type,
             motion,
+            origin: position,
             started: now,
             paused_at: None,
             curve,
@@ -383,6 +437,49 @@ impl Animations {
         let task = gfx.next_surface()?;
         self.moving.insert(task, moving);
         Ok(task)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extent_motion_keeps_the_selected_anchor_and_optional_opacity() {
+        let mut graphics = Graphics::open(40, 40).unwrap();
+        let bitmap = graphics.create(20, 10).unwrap();
+        let texture = graphics.texture_from_surface(bitmap, None, [6, 7]).unwrap();
+        let mut animations = Animations::default();
+        let handle = animations
+            .start_motion(
+                Motion {
+                    texture,
+                    interval: 100,
+                    delay: 0,
+                    hide_after: false,
+                    path: vec![MotionPoint {
+                        position: [10, 4],
+                        opacity: 0,
+                    }],
+                    mode: MotionMode::Extent {
+                        anchor: [1, 2],
+                        fixed_origin: true,
+                        opacity: false,
+                    },
+                    curve: false,
+                    ease: 0.0,
+                    repeat: false,
+                },
+                0,
+                &mut graphics,
+            )
+            .unwrap();
+        assert_ne!(handle, 0);
+        animations.tick(50, &mut graphics).unwrap();
+        assert_eq!(graphics.texture_bounds(texture), Some([8, 10, 23, 17]));
+        animations.tick(100, &mut graphics).unwrap();
+        assert_eq!(graphics.texture_bounds(texture), Some([11, 13, 21, 17]));
+        assert_eq!(graphics.texture_state(texture).unwrap().2, 255);
     }
 }
 

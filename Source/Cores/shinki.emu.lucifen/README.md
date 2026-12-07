@@ -3,9 +3,19 @@
 Install the standalone core ZIP in Manager and select `shinki.emu.lucifen` for
 an imported game directory. Point Manager at the root containing `SCRIPT.LPK`,
 the companion `.LPK` archives, and the matching Japanese game executable. The
-core reads build identifiers and save signatures from the executable; it does
-not run the executable. Scanning checks the `SCRIPT.LPK` header and index range.
-The core checks the encrypted index and startup modules when it opens the game.
+core reads a launcher identifier or matches the application's PE version
+description against `LL_APP.INF`. Scanning checks the `SCRIPT.LPK` header and
+index range. Opening checks the encrypted index and startup modules.
+
+Enable **Skip Windows launcher validation** (`skip_launcher_validation`) to
+use the original startup script's identifier when its launcher is unavailable.
+The option defaults to off and applies to the launcher identity check. The
+archive and save checks still apply.
+
+**Skip legacy system controls** (`skip_legacy_system_ui`) omits the original
+launcher controls and their sound registration on the affected script layout.
+The option defaults to off. AfterStory can display its title and settings with
+this option enabled. Its TOB0 story execution still requires an interpreter.
 
 Keep the default `cp932` setting for original Japanese archives. `gbk` is for
 translated text already repacked into the matching `.LPK` archives. Changing the

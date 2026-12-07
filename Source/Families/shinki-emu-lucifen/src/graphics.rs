@@ -893,27 +893,11 @@ impl Graphics {
         };
         let dimensions = [&target, &first, &second, &mask]
             .map(|image| [i64::from(image.width), i64::from(image.height)]);
-        let mut positions = settings.positions.map(|point| point.map(i64::from));
-        let mut size = settings.size.map(i64::from);
-        for axis in 0..2 {
-            let shift = positions
-                .iter()
-                .map(|point| -point[axis])
-                .max()
-                .unwrap()
-                .max(0);
-            if size[axis] <= 0 {
-                size[axis] = dimensions[0][axis];
-            }
-            size[axis] -= shift;
-            for (position, dimension) in positions.iter_mut().zip(dimensions) {
-                position[axis] += shift;
-                size[axis] = size[axis].min(dimension[axis] - position[axis]);
-            }
-            if size[axis] <= 0 {
-                return 3;
-            }
-        }
+        let Some((offsets, size)) =
+            clip_bitmap_blend(dimensions, settings.positions, settings.size)
+        else {
+            return 3;
+        };
         let indices = mask.indices.as_deref();
         if indices.is_none() && !matches!(settings.progress, 0 | 255) {
             return 3;
@@ -928,7 +912,6 @@ impl Graphics {
         let target = Arc::make_mut(target);
         let softness = i64::from(settings.softness.max(0));
         let threshold = i64::from(settings.progress) * (softness + 256) / 256;
-        let offsets = positions.map(|point| point.map(|coordinate| coordinate as usize));
         let widths = dimensions.map(|dimension| dimension[0] as usize);
         for y in 0..size[1] as usize {
             let starts: [usize; 4] = std::array::from_fn(|index| {
@@ -947,6 +930,56 @@ impl Graphics {
                 } else {
                     let weight = (255 - (index - threshold + softness) * 255 / softness) as i32;
                     blend_rule_pixel(out, a, b, weight, settings.mode);
+                }
+            }
+        }
+        self.surface_changed(source);
+        self.dirty |= self.layers.contains_key(&destination);
+        0
+    }
+
+    pub(crate) fn mix_bitmaps(
+        &mut self,
+        [destination, first, second]: [i32; 3],
+        progress: u8,
+        mode: u8,
+        positions: [[i32; 2]; 3],
+        size: [i32; 2],
+    ) -> i32 {
+        let bitmap = |id| {
+            self.bitmap(BitmapTarget::Surface(id))
+                .or_else(|| self.bitmap(BitmapTarget::Texture(id)))
+                .cloned()
+        };
+        let (Some(target), Some(first), Some(second)) =
+            (bitmap(destination), bitmap(first), bitmap(second))
+        else {
+            return -1;
+        };
+        let dimensions = [&target, &first, &second]
+            .map(|image| [i64::from(image.width), i64::from(image.height)]);
+        let Some((offsets, size)) = clip_bitmap_blend(dimensions, positions, size) else {
+            return 3;
+        };
+        drop(target);
+        let Some((source, target)) = self.bitmap_mut(destination) else {
+            return -1;
+        };
+        let target = Arc::make_mut(target);
+        let widths = dimensions.map(|dimension| dimension[0] as usize);
+        for y in 0..size[1] {
+            let starts: [usize; 3] = std::array::from_fn(|index| {
+                let [left, top] = offsets[index];
+                (top + y) * widths[index] + left
+            });
+            for x in 0..size[0] {
+                let a = &first.pixels[(starts[1] + x) * 4..][..4];
+                let b = &second.pixels[(starts[2] + x) * 4..][..4];
+                let out = &mut target.pixels[(starts[0] + x) * 4..][..4];
+                match progress {
+                    0 => out.copy_from_slice(a),
+                    255 => out.copy_from_slice(b),
+                    weight => blend_rule_pixel(out, a, b, i32::from(weight), mode),
                 }
             }
         }
@@ -2302,6 +2335,23 @@ impl Graphics {
         )
     }
 
+    pub(crate) fn tint_bitmap(
+        &mut self,
+        id: i32,
+        [blue, green, red, opacity]: [u8; 4],
+        region: Option<[i32; 4]>,
+    ) -> i32 {
+        let opacity = u16::from(opacity);
+        let retain = 255 - opacity;
+        let blend = [blue, green, red].map(|component| u16::from(component) * opacity / 255);
+        self.transform_colors(id, region, |pixel| {
+            for (channel, tint) in pixel[..3].iter_mut().zip(blend) {
+                *channel = (u16::from(*channel) * retain / 255 + tint) as u8;
+            }
+        })
+        .map_or(-1, |_| 0)
+    }
+
     pub(crate) fn set_bitmap_alpha(
         &mut self,
         id: i32,
@@ -3516,6 +3566,38 @@ fn blur_rows(source: &Surface, target: &mut Surface, radius: u16, opacity: Optio
             }
         }
     }
+}
+
+fn clip_bitmap_blend<const N: usize>(
+    dimensions: [[i64; 2]; N],
+    positions: [[i32; 2]; N],
+    size: [i32; 2],
+) -> Option<([[usize; 2]; N], [usize; 2])> {
+    let mut positions = positions.map(|point| point.map(i64::from));
+    let mut size = size.map(i64::from);
+    for axis in 0..2 {
+        let shift = positions
+            .iter()
+            .map(|point| -point[axis])
+            .max()
+            .unwrap()
+            .max(0);
+        if size[axis] <= 0 {
+            size[axis] = dimensions[0][axis];
+        }
+        size[axis] -= shift;
+        for (position, dimension) in positions.iter_mut().zip(dimensions) {
+            position[axis] += shift;
+            size[axis] = size[axis].min(dimension[axis] - position[axis]);
+        }
+        if size[axis] <= 0 {
+            return None;
+        }
+    }
+    Some((
+        positions.map(|point| point.map(|coordinate| coordinate as usize)),
+        size.map(|extent| extent as usize),
+    ))
 }
 
 fn blend_rule_pixel(out: &mut [u8], a: &[u8], b: &[u8], mut weight: i32, mode: u8) {

@@ -33,6 +33,9 @@ pub struct Host {
     root: std::path::PathBuf,
     media: media::Media,
     app_build_id: Option<Vec<u8>>,
+    skip_launcher_validation: bool,
+    skip_legacy_system_ui: bool,
+    bootstrap: crate::app::Bootstrap,
     archive_key: Option<(u32, u32)>,
     global_save: Option<String>,
     text_log_file: Option<String>,
@@ -89,6 +92,10 @@ impl Host {
         let mut game = Game::open(root)?;
         let data = game.assets_mut().read("script/ll_app.sys", 4096)?;
         let system = crate::app::System::read(root, &data)?;
+        let startup = game
+            .assets_mut()
+            .read("script/gameinit.sob", 16 * 1024 * 1024)?;
+        let bootstrap = crate::app::Bootstrap::read(&startup)?;
         let application_options = crate::app::AppConfig::open(&system.save_root)?;
         let user_config = crate::app::UserConfig::open(root, &system.save_root)?;
         let (options, display_mode) = user_config.options(&application_options);
@@ -112,6 +119,9 @@ impl Host {
             root: root.to_owned(),
             media: media::Media::default(),
             app_build_id: None,
+            skip_launcher_validation: false,
+            skip_legacy_system_ui: false,
+            bootstrap,
             archive_key: None,
             global_save: None,
             text_log_file: None,
@@ -195,6 +205,35 @@ impl Host {
         let Step::Calling(call) = step else {
             return Ok(step);
         };
+        let native_function = call.function;
+        if self.skip_legacy_system_ui
+            && self.bootstrap.layout == crate::app::NativeLayout::Later
+            && match native_function {
+                58 => matches!(self.arg(call, 0)?.integer()?, 0 | 1 | 2 | 4 | 6 | 7 | 9),
+                791 | 793 | 794 => true,
+                _ => false,
+            }
+        {
+            // This path omits the launcher controls. The poll reports that
+            // the user has not requested a return or exit from those controls.
+            self.game.vm_mut().complete_call(Word::Integer(0))?;
+            return Ok(Step::BudgetExhausted);
+        }
+        let function = self
+            .bootstrap
+            .layout
+            .canonical(native_function)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "Lucifen {:?} native call {native_function} is not mapped",
+                        self.bootstrap.layout
+                    ),
+                )
+            })?;
+        let mut call = call;
+        call.function = function;
         if call.function == 625 {
             let Some(result) = self.open_movie(call)? else {
                 return Ok(Step::Yield);
@@ -221,7 +260,10 @@ impl Host {
         let result = result.map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("Lucifen native call {}: {error}", call.function),
+                format!(
+                    "Lucifen native call {native_function} (function {}): {error}",
+                    call.function
+                ),
             )
         })?;
         let Some(result) = result else {
@@ -304,6 +346,11 @@ impl Host {
 
     pub(crate) fn configure_media(&mut self, path: Option<std::path::PathBuf>) {
         self.media.disc = path;
+    }
+
+    pub(crate) fn configure_launcher(&mut self, skip_validation: bool, skip_system_ui: bool) {
+        self.skip_launcher_validation = skip_validation;
+        self.skip_legacy_system_ui = skip_system_ui;
     }
 
     pub(crate) fn restore_window_mode(&mut self) {
@@ -703,7 +750,12 @@ impl Host {
                         Word::Integer(0) => Ok(None),
                         pointer => pointer.address().map(Some),
                     };
-                    self.slot_labels = [slot_label(1)?, slot_label(2)?];
+                    let alternate = if self.bootstrap.layout == crate::app::NativeLayout::Earlier {
+                        None
+                    } else {
+                        slot_label(2)?
+                    };
+                    self.slot_labels = [slot_label(1)?, alternate];
                     self.game.vm_mut().clear_slot_variables();
                     1
                 }
@@ -773,16 +825,42 @@ impl Host {
             }
             54 => 0,
             55 => {
-                if self.arg(call, 0)?.integer()? == 0 {
+                let direct_index = self.bootstrap.layout == crate::app::NativeLayout::Later;
+                if direct_index || self.arg(call, 0)?.integer()? == 0 {
                     let index = self.arg(call, 1)?.integer()? as usize;
                     if index < 2 {
-                        self.thumbnail_conditions[index] = match self.arg(call, 2)? {
+                        let condition_arg = if direct_index { 0 } else { 2 };
+                        self.thumbnail_conditions[index] = match self.arg(call, condition_arg)? {
                             Word::Integer(0) => None,
                             word => Some(word.address()?),
                         };
                     }
                 }
                 0
+            }
+            56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
+                let selector = self.arg(call, 0)?.integer()?;
+                if selector != 5 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!("unsupported Lucifen system control selector {selector}"),
+                    ));
+                }
+                let name = self.resource_name(call, 1)?;
+                let name = shinki_emu_lucifen_formats::member_key(&name)?;
+                let bytes = self
+                    .game
+                    .assets_mut()
+                    .read(&format!("script/{name}.tob"), 16 * 1024 * 1024)?;
+                let script = shinki_emu_lucifen_formats::Tob::parse(&bytes)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "Lucifen TOB0 scenario execution is not implemented ({} labels, entry command {})",
+                        script.label_count(),
+                        script.entry_command(),
+                    ),
+                ));
             }
             57..=63 => return self.string_call(call).map(Some),
             67 => (self.effect_number(call, 0)? as f32).to_bits() as i32,
@@ -1429,10 +1507,15 @@ impl Host {
                 let source = self.arg(call, 1)?.integer()?;
                 self.graphics.set_transition_source(target, source)
             }
-            250 => i32::from(self.graphics.exchange_transition_scene(
-                self.arg(call, 0)?.integer()?,
-                self.arg(call, 1)?.integer()? as u8,
-            )),
+            250 => {
+                let target = self.arg(call, 0)?.integer()?;
+                let mode = if self.bootstrap.layout == crate::app::NativeLayout::Later {
+                    0
+                } else {
+                    self.arg(call, 1)?.integer()? as u8
+                };
+                i32::from(self.graphics.exchange_transition_scene(target, mode))
+            }
             262 => {
                 let id = self.arg(call, 0)?.integer()?;
                 if self.graphics.surface(id).is_err() {
@@ -1666,6 +1749,17 @@ impl Host {
                 let region = self.bitmap_region(call, 2)?;
                 self.graphics.set_bitmap_brightness(target, level, region)
             }
+            347 => {
+                let target = self.arg(call, 0)?.integer()?;
+                let tint = [
+                    self.arg(call, 3)?.integer()? as u8,
+                    self.arg(call, 2)?.integer()? as u8,
+                    self.arg(call, 1)?.integer()? as u8,
+                    self.arg(call, 4)?.integer()? as u8,
+                ];
+                let region = self.bitmap_region(call, 5)?;
+                self.graphics.tint_bitmap(target, tint, region)
+            }
             332 | 340 | 362 => {
                 let target = self.arg(call, 0)?.integer()?;
                 let source = self.arg(call, 1)?.integer()?;
@@ -1768,6 +1862,7 @@ impl Host {
                 self.graphics
                     .flip_bitmap(target, region, matches!(call.function, 388 | 391))
             }
+            395 => self.mix_bitmaps(call)?,
             396 => self.blend_bitmap_rule(call)?,
             397 => {
                 let id = self.arg(call, 0)?.integer()?;
@@ -2073,6 +2168,7 @@ impl Host {
                 self.graphics.draw_texture(texture, target)?
             }
             440 | 441 => self.move_sprite(call)?,
+            442 | 443 => self.stretch_sprite(call)?,
             449 => {
                 let texture = self.arg(call, 0)?.integer()?;
                 let x = self.arg(call, 1)?.integer()?;
@@ -3319,24 +3415,7 @@ impl Host {
         if handles.contains(&0) {
             return Ok(-1);
         }
-        let mut size = [0; 2];
-        let mut positions = [[0; 2]; 4];
-        let x = self.arg(call, 7)?.integer()?;
-        if x != 0xffff {
-            positions[0] = [x, self.arg(call, 8)?.integer()?];
-            let width = self.arg(call, 9)?.integer()?;
-            if width != 0xffff {
-                size = [width, self.arg(call, 10)?.integer()?];
-                for (index, position) in positions[1..].iter_mut().enumerate() {
-                    let arg = 11 + 2 * index;
-                    let x = self.arg(call, arg)?.integer()?;
-                    if x == 0xffff {
-                        break;
-                    }
-                    *position = [x, self.arg(call, arg + 1)?.integer()?];
-                }
-            }
-        }
+        let (size, positions) = self.bitmap_blend_region(call, 7)?;
         let settings = crate::graphics::BitmapRuleBlend {
             progress: self.arg(call, 4)?.integer()? as u8,
             softness: self.arg(call, 5)?.integer()?,
@@ -3345,6 +3424,49 @@ impl Host {
             positions,
         };
         Ok(self.graphics.blend_bitmap_rule(handles, settings))
+    }
+
+    fn mix_bitmaps(&mut self, call: NativeCall) -> io::Result<i32> {
+        let handles = [
+            self.arg(call, 0)?.integer()?,
+            self.arg(call, 1)?.integer()?,
+            self.arg(call, 2)?.integer()?,
+        ];
+        if handles.contains(&0) {
+            return Ok(-1);
+        }
+        let progress = self.arg(call, 3)?.integer()? as u8;
+        let mode = self.arg(call, 4)?.integer()? as u8;
+        let (size, positions) = self.bitmap_blend_region(call, 5)?;
+        Ok(self
+            .graphics
+            .mix_bitmaps(handles, progress, mode, positions, size))
+    }
+
+    fn bitmap_blend_region<const N: usize>(
+        &self,
+        call: NativeCall,
+        arg: usize,
+    ) -> io::Result<([i32; 2], [[i32; 2]; N])> {
+        let mut size = [0; 2];
+        let mut positions = [[0; 2]; N];
+        let x = self.arg(call, arg)?.integer()?;
+        if x != 0xffff {
+            positions[0] = [x, self.arg(call, arg + 1)?.integer()?];
+            let width = self.arg(call, arg + 2)?.integer()?;
+            if width != 0xffff {
+                size = [width, self.arg(call, arg + 3)?.integer()?];
+                for (index, position) in positions[1..].iter_mut().enumerate() {
+                    let arg = arg + 4 + 2 * index;
+                    let x = self.arg(call, arg)?.integer()?;
+                    if x == 0xffff {
+                        break;
+                    }
+                    *position = [x, self.arg(call, arg + 1)?.integer()?];
+                }
+            }
+        }
+        Ok((size, positions))
     }
 
     fn copy_bitmap(&mut self, call: NativeCall) -> io::Result<i32> {
@@ -4031,6 +4153,52 @@ impl Host {
                 path,
                 mode,
                 curve,
+                ease,
+                repeat,
+            },
+            self.timers.now(),
+            &mut self.graphics,
+        )
+    }
+
+    fn stretch_sprite(&mut self, call: NativeCall) -> io::Result<i32> {
+        use crate::animation::{Motion, MotionMode};
+        let texture = self.arg(call, 0)?.integer()?;
+        let interval = self.arg(call, 1)?.integer()? as u32;
+        let offset = usize::from(call.function == 443);
+        let Some(path) = self.motion_path(call, offset)? else {
+            return Ok(0);
+        };
+        let delay = self.arg(call, 3 + offset)?.integer()? as u32;
+        let hide_after = self.arg(call, 4 + offset)?.integer()? != 0;
+        let horizontal = self.arg(call, 5 + offset)?.integer()?;
+        let (anchor, fixed_origin, opacity, ease, repeat) = if horizontal == 0xffff {
+            ([1, 1], true, true, 0.0, false)
+        } else {
+            (
+                [
+                    horizontal as u8,
+                    self.arg(call, 6 + offset)?.integer()? as u8,
+                ],
+                self.arg(call, 7 + offset)?.integer()? != 0,
+                self.arg(call, 8 + offset)?.integer()? != 0,
+                self.effect_number(call, 9 + offset)?,
+                self.arg(call, 10 + offset)?.integer()? != 0,
+            )
+        };
+        self.animations.start_motion(
+            Motion {
+                texture,
+                interval,
+                delay,
+                hide_after,
+                path,
+                mode: MotionMode::Extent {
+                    anchor,
+                    fixed_origin,
+                    opacity,
+                },
+                curve: false,
                 ease,
                 repeat,
             },
@@ -5336,7 +5504,18 @@ impl Host {
         let path = match selector {
             0 => {
                 if self.app_build_id.is_none() {
-                    self.app_build_id = Some(crate::app::build_id(&self.root)?);
+                    let identifier = if self.skip_launcher_validation {
+                        self.bootstrap.identifier.ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                "Lucifen startup script lacks a recognized launcher identity check",
+                            )
+                        })?.to_vec()
+                    } else {
+                        let info = self.game.assets_mut().read("script/ll_app.inf", 4096)?;
+                        crate::app::build_id(&self.root, self.bootstrap.identifier, &info)?
+                    };
+                    self.app_build_id = Some(identifier);
                 }
                 self.app_build_id.as_deref().unwrap()
             }
