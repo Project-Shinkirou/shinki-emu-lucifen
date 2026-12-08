@@ -311,7 +311,8 @@ impl Host {
             edge,
             outside,
         );
-        self.graphics.texture_move(texture, x, y, false)
+        self.graphics.texture_move(texture, x, y, false);
+        true
     }
 
     fn place_prepared_actor(&mut self, slot: usize, path: &str) -> io::Result<()> {

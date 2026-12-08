@@ -1242,16 +1242,22 @@ impl TobExecution {
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
             }
             (105 | 106, [TobOperand::Integer(x), TobOperand::Integer(y), timing @ ..]) => {
-                let (frequency, duration) = match (opcode, timing) {
+                let (frequency, duration, end_gain) = match (opcode, timing) {
                     (
                         105,
                         [
                             duration,
                             TobOperand::Omitted,
-                            TobOperand::Omitted,
+                            gain @ (TobOperand::Omitted | TobOperand::Integer(0..)),
                             TobOperand::TaggedInteger { tag: 2, value: 1 },
                         ],
-                    ) => (0, duration),
+                    ) => {
+                        let end_gain = match gain {
+                            TobOperand::Integer(percent) => f64::from(*percent) / 100.0,
+                            _ => 0.0,
+                        };
+                        (0, duration, end_gain)
+                    }
                     (
                         106,
                         [
@@ -1261,7 +1267,7 @@ impl TobExecution {
                             TobOperand::Omitted,
                             TobOperand::TaggedInteger { tag: 2, value: 1 },
                         ],
-                    ) => (*cycles, duration),
+                    ) => (*cycles, duration, 0.0),
                     _ => {
                         return Err(self.unsupported(position, "invalid quake transition operands"));
                     }
@@ -1281,7 +1287,7 @@ impl TobExecution {
                         quake: Some(TransitionQuake {
                             amplitude: [*x, *y],
                             frequency,
-                            end_gain: 0.0,
+                            end_gain,
                             fill_edges: false,
                         }),
                         ..SceneEffect::crossfade(duration)
