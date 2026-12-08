@@ -281,6 +281,16 @@ impl Host {
             self.game.vm_mut().complete_call(Word::Integer(0))?;
             return Ok(Step::BudgetExhausted);
         }
+        if native_function == 58
+            && self.bootstrap.layout == crate::app::NativeLayout::Later
+            && self.arg(call, 0)? == Word::Integer(7)
+        {
+            if let Some(result) = self.start_system_prompt(call)? {
+                self.game.vm_mut().complete_call(Word::Integer(result))?;
+                return Ok(Step::BudgetExhausted);
+            }
+            return Ok(Step::Yield);
+        }
         let function = self
             .bootstrap
             .layout
@@ -910,10 +920,17 @@ impl Host {
             }
             56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
                 let selector = self.arg(call, 0)?.integer()?;
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("unsupported Lucifen system control selector {selector}"),
-                ));
+                if selector != 8 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!("unsupported Lucifen system control selector {selector}"),
+                    ));
+                }
+                // The unlock script resets presentation state before opening
+                // its next system prompt.
+                self.graphics.hide_dialog_frame();
+                self.input.next_tick();
+                0
             }
             57..=63 => return self.string_call(call).map(Some),
             67 => (self.effect_number(call, 0)? as f32).to_bits() as i32,

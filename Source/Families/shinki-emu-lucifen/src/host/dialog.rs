@@ -7,6 +7,32 @@ pub(super) struct Dialog {
 }
 
 impl Host {
+    pub(super) fn start_system_prompt(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
+        let text = self.message_text(call, 2)?;
+        if text.is_empty() {
+            return Ok(Some(0));
+        }
+        let (labels, answers): (&[&str], &[i32]) = match self.arg(call, 1)?.integer()? {
+            128 => (&["OK"], &[0]),
+            1 if self.text_encoding == encoding_rs::GBK => (&["是", "否"], &[1, 0]),
+            1 => (&["はい", "いいえ"], &[1, 0]),
+            mode => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unsupported Lucifen system prompt mode {mode}"),
+                ));
+            }
+        };
+        if self.options[0] == 0
+            && let Some(window) = &mut self.window
+            && let Some((index, _)) = window.modal("", &text, labels, None)?
+        {
+            return Ok(Some(answers.get(index).copied().unwrap_or(0)));
+        }
+        self.draw_message("", &text, labels, answers.to_vec())?;
+        Ok(None)
+    }
+
     pub(super) fn start_message(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
         let text = self.message_text(call, if call.function == 788 { 2 } else { 1 })?;
         if text.is_empty() {
