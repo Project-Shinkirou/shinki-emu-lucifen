@@ -19,7 +19,8 @@ def package(args):
     from verify_core_asset import verify_signed_input, verify_standalone
 
     target, plugin = args.target, args.plugin_id
-    stage = args.stage.resolve()
+    stage = args.stage.resolve(strict=True)
+    closure_path = args.closure.resolve(strict=True)
     verify_signed_input(stage, plugin, target)
     payload = stage / target / plugin
     manifest = json_doc(payload / "core.json")
@@ -28,7 +29,7 @@ def package(args):
             "expected a first-party v2 mobile package")
     build_args = SimpleNamespace(**vars(args), mode="signed-input")
     report, _, library, _ = cargo_outputs(build_args, args.source.resolve(), SIGNED[target])
-    closure = json_doc(args.closure)
+    closure = json_doc(closure_path)
     require(library.name == manifest["library"] and digest(library) == closure["library"]["sha256"]
             and digest(payload / library.name) == closure["library"]["sha256"]
             and closure["target"] == target, "stage does not match the Cargo library and closure")
@@ -46,7 +47,7 @@ def package(args):
                 zipped.write(payload / member, member)
         (staged / "core.json").write_bytes((payload / "core.json").read_bytes())
         receipt = {**origin, "plugin_id": plugin, "version": version,
-                   "core_build_sha256": digest(report), "closure_sha256": digest(args.closure),
+                   "core_build_sha256": digest(report), "closure_sha256": digest(closure_path),
                    "archive": {"name": name, "size": archive.stat().st_size, "sha256": digest(archive)}}
         (staged / "receipt.json").write_bytes(json_bytes(receipt))
         verify_standalone(staged, plugin, target)
