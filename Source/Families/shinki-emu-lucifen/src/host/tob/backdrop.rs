@@ -24,6 +24,21 @@ pub(super) struct Scope {
 }
 
 impl TobExecution {
+    pub(super) fn set_tob_static_zoom(
+        &self,
+        host: &mut Host,
+        position: usize,
+        center: [i32; 2],
+        scale: f64,
+    ) -> io::Result<()> {
+        let target = host.graphics.display();
+        host.stop_tob_background_motion();
+        let window = crate::effects::Effects::zoom_window(target, center, scale, &host.graphics)
+            .ok_or_else(|| self.unsupported(position, "background zoom without an image"))?;
+        host.graphics.set_background_window(target, window);
+        Ok(())
+    }
+
     pub(super) fn begin_backdrop_scope(
         &mut self,
         host: &mut Host,

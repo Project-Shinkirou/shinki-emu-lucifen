@@ -130,7 +130,7 @@ impl Host {
                     .is_some_and(|message| message.previously_seen))
     }
 
-    fn tob_play_voice(&mut self, voice: Option<&[u8]>) -> io::Result<()> {
+    pub(super) fn tob_play_voice(&mut self, voice: Option<&[u8]>) -> io::Result<()> {
         self.channels.lock().unwrap().stop(SCENARIO_VOICE_CHANNEL);
         if let Some(voice) = voice
             && self.prepare_voice_clip(SCENARIO_VOICE_CHANNEL, voice)? >= 0

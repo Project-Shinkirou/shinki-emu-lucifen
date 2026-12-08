@@ -394,6 +394,7 @@ struct SpriteMotion {
     plane: i32,
     period: u64,
     repeat: bool,
+    repeat_through: Option<u64>,
     active: Option<(u64, usize)>,
 }
 
@@ -507,6 +508,7 @@ impl SpriteMotion {
             plane: last_plane,
             period,
             repeat,
+            repeat_through: None,
             active: None,
         })
     }
@@ -520,6 +522,12 @@ impl SpriteMotion {
         }
         let elapsed = u64::from(now.wrapping_sub(self.started));
         let cycle = elapsed / self.period;
+        if let Some(last) = self.repeat_through
+            && cycle > last
+        {
+            self.finish_in_cycle(graphics, last);
+            return false;
+        }
         if cycle != 0 && !self.repeat {
             self.finish(graphics);
             return false;
@@ -535,12 +543,7 @@ impl SpriteMotion {
                 self.active = Some((cycle, index));
             }
             let position = step.motion.position(time);
-            let [x, y] = std::array::from_fn(|axis| {
-                let drift = i64::from(self.end[axis]) - i64::from(self.initial[axis]);
-                i64::from(position[axis])
-                    .saturating_add(drift.saturating_mul(cycle as i64))
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-            });
+            let [x, y] = self.position_in_cycle(position, cycle);
             graphics.texture_move(self.texture, x, y, false);
             if let Some([start, end]) = step.fade {
                 let delta = i64::from(end) - i64::from(start);
@@ -554,11 +557,25 @@ impl SpriteMotion {
     }
 
     fn finish(&self, graphics: &mut Graphics) {
-        graphics.texture_move(self.texture, self.end[0], self.end[1], false);
+        self.finish_in_cycle(graphics, 0);
+    }
+
+    fn finish_in_cycle(&self, graphics: &mut Graphics, cycle: u64) {
+        let [x, y] = self.position_in_cycle(self.end, cycle);
+        graphics.texture_move(self.texture, x, y, false);
         if self.opacity >= 0 {
             graphics.texture_opacity(self.texture, self.opacity as u8);
         }
         graphics.set_sprite_plane(self.texture, self.plane);
+    }
+
+    fn position_in_cycle(&self, position: [i32; 2], cycle: u64) -> [i32; 2] {
+        std::array::from_fn(|axis| {
+            let drift = i64::from(self.end[axis]) - i64::from(self.initial[axis]);
+            i64::from(position[axis])
+                .saturating_add(drift.saturating_mul(cycle as i64))
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        })
     }
 
     fn pause(&mut self, now: u32, paused: bool) {
@@ -1691,6 +1708,16 @@ impl Effects {
         }
     }
 
+    pub(crate) fn finish_sprite_cycle(&mut self, handle: i32, now: u32) {
+        if let Some(motion) = self.sprites.get_mut(&handle)
+            && motion.repeat
+            && motion.repeat_through.is_none()
+        {
+            let elapsed = motion.paused_at.unwrap_or(now).wrapping_sub(motion.started);
+            motion.repeat_through = Some(u64::from(elapsed) / motion.period);
+        }
+    }
+
     pub(crate) fn position_background(
         target: i32,
         spec: &str,
@@ -2272,6 +2299,28 @@ mod tests {
         effects.tick(150, &mut graphics, &mut random);
         assert_eq!(graphics.texture_bounds(sprite).unwrap()[0], 0);
         assert!(!effects.playing(handle));
+    }
+
+    #[test]
+    fn waiting_for_a_repeated_sprite_motion_finishes_its_current_cycle() {
+        let mut graphics = Graphics::open(100, 8).unwrap();
+        let display = graphics.display();
+        let image = graphics.create(1, 1).unwrap();
+        let sprite = graphics.texture_from_surface(image, None, [0, 0]).unwrap();
+        graphics.attach_layer(display, sprite, 0, 0, false, false);
+        let mut effects = Effects::default();
+        let mut random = Random::seeded(0);
+        let handle = effects
+            .start_sprite(sprite, "100 >1 L", 100, 0, &mut graphics)
+            .unwrap();
+        effects.tick(150, &mut graphics, &mut random);
+        assert!(effects.playing(handle));
+        effects.finish_sprite_cycle(handle, 150);
+        effects.tick(199, &mut graphics, &mut random);
+        assert!(effects.playing(handle));
+        effects.tick(200, &mut graphics, &mut random);
+        assert!(!effects.playing(handle));
+        assert_eq!(graphics.texture_bounds(sprite).unwrap()[0], 50);
     }
 
     #[test]

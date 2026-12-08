@@ -1,7 +1,7 @@
 use super::{Host, packed_rgb};
 use crate::effects::{
-    BackgroundTransformPath, HazeTiming, ParticleKind, ParticleSettings, QuakeSettings,
-    ZoomSettings,
+    BackgroundTransformPath, HazeTiming, NoiseSettings, ParticleKind, ParticleSettings,
+    QuakeSettings, ZoomSettings,
 };
 use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
@@ -29,6 +29,7 @@ enum WaitFor {
     ActorMotions([Option<i32>; 5]),
     Time { start: u32, duration: u32 },
     MusicFade,
+    SoundEffect(i32),
 }
 
 pub(super) struct TobExecution {
@@ -97,6 +98,15 @@ impl TobExecution {
                         false
                     } else {
                         channels.music_status(true) != 0
+                    }
+                }
+                WaitFor::SoundEffect(channel) => {
+                    let mut channels = host.channels.lock().unwrap();
+                    if host.skip_key(false) {
+                        channels.stop(channel);
+                        false
+                    } else {
+                        channels.playing(channel)
                     }
                 }
             };
@@ -340,6 +350,18 @@ impl TobExecution {
                 )?;
             }
             (
+                42,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::Integer(scale_x),
+                    TobOperand::Integer(scale_y),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) if scale_x == scale_y && *scale_x > 0 => {
+                self.set_tob_static_zoom(host, position, [*x, *y], f64::from(*scale_x))?;
+            }
+            (
                 43,
                 [
                     TobOperand::Bytes(scale),
@@ -351,14 +373,7 @@ impl TobExecution {
                 let scale = effect_decimal(scale)
                     .filter(|scale| *scale > 0.0)
                     .ok_or_else(|| self.unsupported(position, "invalid background zoom scale"))?;
-                let display = host.graphics.display();
-                host.stop_tob_background_motion();
-                let window =
-                    crate::effects::Effects::zoom_window(display, [*x, *y], scale, &host.graphics)
-                        .ok_or_else(|| {
-                            self.unsupported(position, "background zoom without an image")
-                        })?;
-                host.graphics.set_background_window(display, window);
+                self.set_tob_static_zoom(host, position, [*x, *y], scale)?;
             }
             (
                 45,
@@ -516,6 +531,32 @@ impl TobExecution {
             (57, [TobOperand::Integer(0 | 1)]) => {
                 host.stop_tob_background_motion();
                 host.stop_tob_background_wave();
+                host.stop_tob_noise();
+            }
+            (
+                58,
+                [
+                    TobOperand::Integer(opacity),
+                    TobOperand::Integer(0),
+                    primary,
+                    overlay,
+                ],
+            ) => {
+                let opacity = u8::try_from(*opacity)
+                    .map_err(|_| self.unsupported(position, "invalid noise opacity"))?;
+                let [Some(primary), Some(overlay)] = [primary, overlay].map(plane_flag) else {
+                    return Err(self.unsupported(position, "invalid noise plane flags"));
+                };
+                host.stop_tob_noise();
+                let noise = host.start_scene_noise(
+                    host.graphics.display(),
+                    NoiseSettings {
+                        opacity,
+                        priority: 1993,
+                        visible: [primary, overlay],
+                    },
+                )?;
+                host.tob_noise = (noise != 0).then_some(noise);
             }
             (
                 59,
@@ -623,6 +664,7 @@ impl TobExecution {
                 // The matching sibling scene invokes native 208 to clear
                 // its retained task handle after the background transition.
                 host.stop_tob_background_wave();
+                host.stop_tob_noise();
                 if let Some(handle) = host.tob_particle_effect.take() {
                     host.effects.stop(handle, &mut host.graphics);
                 }
@@ -677,7 +719,38 @@ impl TobExecution {
             ) => {
                 let prepared = plane_flag(prepared)
                     .ok_or_else(|| self.unsupported(position, "invalid actor tone target"))?;
-                self.tone_actor(host, position, *slot as usize, *tone, prepared)?;
+                self.filter_actor_bitmap(
+                    host,
+                    position,
+                    *slot as usize,
+                    prepared,
+                    |graphics, bitmap| {
+                        backdrop::apply_bitmap_tone(graphics, bitmap, *tone);
+                    },
+                )?;
+            }
+            (
+                75,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Integer(radius),
+                    prepared,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let radius = u32::try_from(*radius)
+                    .map_err(|_| self.unsupported(position, "invalid actor blur radius"))?;
+                let prepared = plane_flag(prepared)
+                    .ok_or_else(|| self.unsupported(position, "invalid actor blur target"))?;
+                self.filter_actor_bitmap(
+                    host,
+                    position,
+                    *slot as usize,
+                    prepared,
+                    |graphics, bitmap| {
+                        graphics.blur_bitmap(bitmap, [radius; 2], None, false);
+                    },
+                )?;
             }
             (
                 76,
@@ -737,9 +810,9 @@ impl TobExecution {
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Bytes(path),
                     duration,
-                    TobOperand::Omitted,
-                    TobOperand::Omitted,
-                    TobOperand::Omitted,
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                    repeat @ (TobOperand::Omitted | TobOperand::Integer(1)),
                 ],
             ) => {
                 let path = motion_path(path)
@@ -757,7 +830,17 @@ impl TobExecution {
                         );
                     }
                 };
-                self.move_actor(host, position, *slot as usize, path, duration)?;
+                if matches!(repeat, TobOperand::Integer(1)) {
+                    self.move_actor(
+                        host,
+                        position,
+                        *slot as usize,
+                        &format!("{path} L"),
+                        duration,
+                    )?;
+                } else {
+                    self.move_actor(host, position, *slot as usize, path, duration)?;
+                }
             }
             (
                 82,
@@ -797,13 +880,10 @@ impl TobExecution {
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
-                let handles = std::array::from_fn(|index| {
-                    if matches!(slot, TobOperand::Integer(selected) if *selected as usize != index)
-                    {
-                        return None;
-                    }
-                    host.tob_actors[index].motion.take()
-                });
+                let handles = host.take_tob_actor_motions(slot);
+                for handle in handles.into_iter().flatten() {
+                    host.effects.finish_sprite_cycle(handle, host.timers.now());
+                }
                 if handles
                     .into_iter()
                     .flatten()
@@ -811,6 +891,18 @@ impl TobExecution {
                 {
                     self.wait = Some(WaitFor::ActorMotions(handles));
                     return Ok(Progress::Wait);
+                }
+            }
+            (
+                86,
+                [
+                    slot @ (TobOperand::Omitted | TobOperand::Integer(0..=4)),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                for handle in host.take_tob_actor_motions(slot).into_iter().flatten() {
+                    host.effects.stop(handle, &mut host.graphics);
                 }
             }
             (90, []) => {
@@ -912,6 +1004,43 @@ impl TobExecution {
                         ..SceneEffect::crossfade(duration)
                     },
                 )?;
+            }
+            (
+                99,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "invalid backdrop dissolve duration")
+                })?;
+                self.load_background(host, position, path)?;
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
+            }
+            (
+                100,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(index),
+                    TobOperand::Integer(ms),
+                    TobOperand::Integer(softness),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let index = u16::try_from(*index)
+                    .map_err(|_| self.unsupported(position, "invalid backdrop rule index"))?;
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "invalid backdrop rule duration"))?;
+                self.load_background(host, position, path)?;
+                self.transition_rule(host, position, index, duration, *softness)?;
             }
             (
                 101,
@@ -1259,6 +1388,28 @@ impl TobExecution {
                     .unwrap()
                     .stop(FIRST_SCENARIO_EFFECT_CHANNEL + slot);
             }
+            (
+                124,
+                [
+                    TobOperand::Omitted,
+                    TobOperand::TaggedInteger { tag: 2, value: 0 },
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                if host
+                    .channels
+                    .lock()
+                    .unwrap()
+                    .playing(FIRST_SCENARIO_EFFECT_CHANNEL)
+                {
+                    self.wait = Some(WaitFor::SoundEffect(FIRST_SCENARIO_EFFECT_CHANNEL));
+                    return Ok(Progress::Wait);
+                }
+            }
+            (125, [TobOperand::Bytes(voice), TobOperand::Omitted]) => {
+                let voice = voice.strip_suffix(&[0]).unwrap_or(voice);
+                host.tob_play_voice(Some(voice))?;
+            }
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
         Ok(Progress::Continue)
@@ -1460,6 +1611,22 @@ impl TobExecution {
 }
 
 impl Host {
+    fn take_tob_actor_motions(&mut self, slot: &TobOperand<'_>) -> [Option<i32>; 5] {
+        std::array::from_fn(|index| {
+            if matches!(slot, TobOperand::Integer(selected) if *selected as usize != index) {
+                None
+            } else {
+                self.tob_actors[index].motion.take()
+            }
+        })
+    }
+
+    fn stop_tob_noise(&mut self) {
+        if let Some(noise) = self.tob_noise.take() {
+            self.effects.stop(noise, &mut self.graphics);
+        }
+    }
+
     fn stop_tob_quake(&mut self) {
         if let Some(quake) = self.tob_quake.take() {
             self.effects.stop(quake, &mut self.graphics);

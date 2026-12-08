@@ -1,6 +1,6 @@
-use super::{Host, TobExecution, actor_position, backdrop::apply_bitmap_tone};
+use super::{Host, TobExecution, actor_position};
 use crate::effects::SpritePlacement;
-use crate::graphics::BitmapTarget;
+use crate::{Graphics, graphics::BitmapTarget};
 use shinki_emu_lucifen_formats::TobOperand;
 use std::io;
 
@@ -47,13 +47,13 @@ impl PreparedScene {
 }
 
 impl TobExecution {
-    pub(super) fn tone_actor(
+    pub(super) fn filter_actor_bitmap(
         &self,
         host: &mut Host,
         position: usize,
         slot: usize,
-        tone: i32,
         prepared: bool,
+        filter: impl FnOnce(&mut Graphics, i32),
     ) -> io::Result<()> {
         if prepared {
             let bitmap = self
@@ -63,26 +63,28 @@ impl TobExecution {
                     ActorEdit::Pose { bitmap, .. } => Some(*bitmap),
                     ActorEdit::Hide => None,
                 })
-                .ok_or_else(|| self.unsupported(position, "actor tone without a prepared pose"))?;
-            apply_bitmap_tone(&mut host.graphics, bitmap, tone);
+                .ok_or_else(|| {
+                    self.unsupported(position, "actor filter without a prepared pose")
+                })?;
+            filter(&mut host.graphics, bitmap);
             return Ok(());
         }
         let actor = &host.tob_actors[slot];
         let texture = actor
             .staged
             .or(actor.visible)
-            .ok_or_else(|| self.unsupported(position, "actor tone without a live pose"))?;
+            .ok_or_else(|| self.unsupported(position, "actor filter without a live pose"))?;
         let bitmap = host
             .graphics
             .clone_bitmap_target(BitmapTarget::Texture(texture))?;
         if bitmap == 0 {
-            return Err(self.unsupported(position, "invalid actor tone bitmap"));
+            return Err(self.unsupported(position, "invalid actor filter bitmap"));
         }
-        apply_bitmap_tone(&mut host.graphics, bitmap, tone);
+        filter(&mut host.graphics, bitmap);
         let result = host.graphics.rebind_texture(texture, bitmap, None);
         host.graphics.free(bitmap);
         if result? != 0 {
-            return Err(self.unsupported(position, "could not apply actor tone"));
+            return Err(self.unsupported(position, "could not apply actor filter"));
         }
         Ok(())
     }

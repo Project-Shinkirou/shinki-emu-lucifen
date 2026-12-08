@@ -29,6 +29,7 @@ pub struct Host {
     tob_particle_effect: Option<i32>,
     tob_background_motion: Option<i32>,
     tob_quake: Option<i32>,
+    tob_noise: Option<i32>,
     tob_backdrop: tob::Backdrop,
     tob_actors: [tob::Actor; 5],
     tob_message: Option<tob::MessageWindow>,
@@ -125,6 +126,7 @@ impl Host {
             tob_particle_effect: None,
             tob_background_motion: None,
             tob_quake: None,
+            tob_noise: None,
             tob_backdrop: tob::Backdrop::default(),
             tob_actors: [tob::Actor::default(); 5],
             tob_message: None,
@@ -1288,21 +1290,9 @@ impl Host {
                             self.arg(call, 5)?.integer()? != 0,
                         ],
                     };
-                    let bytes = self
-                        .game
-                        .assets_mut()
-                        .read("sys/noise.elg", 64 * 1024 * 1024)?;
-                    let id = self.graphics.load(&bytes)?;
-                    let sample = self.graphics.surface(id)?.clone();
-                    self.graphics.free(id);
-                    return Ok(Some(Word::Integer(self.effects.start_noise(
-                        target,
-                        sample,
-                        settings,
-                        self.timers.now(),
-                        &mut self.graphics,
-                        &mut self.random,
-                    )?)));
+                    return Ok(Some(Word::Integer(
+                        self.start_scene_noise(target, settings)?,
+                    )));
                 }
                 if effect == "quake" {
                     let end_gain = self
@@ -4480,6 +4470,28 @@ impl Host {
             self.graphics.free(sample);
         }
         result
+    }
+
+    fn start_scene_noise(
+        &mut self,
+        target: i32,
+        settings: crate::effects::NoiseSettings,
+    ) -> io::Result<i32> {
+        let bytes = self
+            .game
+            .assets_mut()
+            .read("sys/noise.elg", 64 * 1024 * 1024)?;
+        let bitmap = self.graphics.load(&bytes)?;
+        let sample = self.graphics.surface(bitmap)?.clone();
+        self.graphics.free(bitmap);
+        self.effects.start_noise(
+            target,
+            sample,
+            settings,
+            self.timers.now(),
+            &mut self.graphics,
+            &mut self.random,
+        )
     }
 
     fn start_background_transform(&mut self, call: NativeCall, target: i32) -> io::Result<i32> {
