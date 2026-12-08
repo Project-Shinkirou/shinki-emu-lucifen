@@ -4,6 +4,7 @@ use crate::{
         BackgroundRotation, BackgroundTransform, BackgroundWarp, SceneOffset, SpriteGeometry,
     },
     random::Random,
+    staff::StaffRoll,
 };
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -803,6 +804,7 @@ pub(crate) struct Effects {
     zoom: BTreeMap<i32, BackgroundZoom>,
     rotations: BTreeMap<i32, BackgroundRotationTask>,
     background_transforms: BTreeMap<i32, BackgroundTransformTask>,
+    staff_rolls: BTreeMap<i32, StaffRoll>,
 }
 
 struct BackgroundRotationTask {
@@ -1891,7 +1893,34 @@ impl Effects {
         self.noise.contains_key(&id)
     }
 
+    pub(crate) fn start_staff(
+        &mut self,
+        roll: StaffRoll,
+        graphics: &mut Graphics,
+    ) -> io::Result<i32> {
+        let id = match graphics.next_surface() {
+            Ok(id) => id,
+            Err(error) => {
+                roll.free(graphics);
+                return Err(error);
+            }
+        };
+        self.staff_rolls.insert(id, roll);
+        Ok(id)
+    }
+
+    pub(crate) fn staff_status(&self, handle: i32, now: u32) -> Option<i32> {
+        self.staff_rolls.get(&handle).map(|roll| roll.status(now))
+    }
+
     pub(crate) fn tick(&mut self, now: u32, graphics: &mut Graphics, random: &mut Random) {
+        self.staff_rolls.retain(|_, roll| {
+            let playing = roll.tick(now, graphics);
+            if !playing {
+                roll.free(graphics);
+            }
+            playing
+        });
         self.sprites.retain(|_, motion| motion.tick(now, graphics));
         self.pulses.retain(|_, pulse| pulse.tick(now, graphics));
         self.zoom.retain(|_, zoom| zoom.tick(now, graphics));
@@ -1935,6 +1964,7 @@ impl Effects {
             || self.pulses.contains_key(&handle)
             || self.zoom.contains_key(&handle)
             || self.rotations.contains_key(&handle)
+            || self.staff_rolls.contains_key(&handle)
             || self
                 .background_transforms
                 .get(&handle)
@@ -1942,6 +1972,10 @@ impl Effects {
     }
 
     pub(crate) fn pause(&mut self, handle: i32, now: u32, paused: bool) -> bool {
+        if let Some(roll) = self.staff_rolls.get_mut(&handle) {
+            roll.pause(now, paused);
+            return true;
+        }
         if let Some(rotation) = self.rotations.get_mut(&handle) {
             rotation.pause(now, paused);
             return true;
@@ -1999,6 +2033,10 @@ impl Effects {
     }
 
     pub(crate) fn stop(&mut self, handle: i32, graphics: &mut Graphics) -> bool {
+        if let Some(roll) = self.staff_rolls.remove(&handle) {
+            roll.free(graphics);
+            return true;
+        }
         if let Some(rotation) = self.rotations.remove(&handle) {
             graphics.rotate_background(rotation.target, rotation.end);
             return true;
@@ -2046,6 +2084,9 @@ impl Effects {
     }
 
     pub(crate) fn stop_scene_effects(&mut self, graphics: &mut Graphics) {
+        for roll in std::mem::take(&mut self.staff_rolls).into_values() {
+            roll.free(graphics);
+        }
         for particles in std::mem::take(&mut self.particles).into_values() {
             particles.free(graphics);
         }
@@ -2058,6 +2099,9 @@ impl Effects {
     }
 
     pub(crate) fn pause_scene_effects(&mut self, now: u32, paused: bool) {
+        for roll in self.staff_rolls.values_mut() {
+            roll.pause(now, paused);
+        }
         for particles in self.particles.values_mut() {
             particles.paused = paused;
         }

@@ -1244,6 +1244,26 @@ impl Host {
                     return Ok(Some(Word::Integer(0)));
                 }
                 let effect = self.resource_name(call, 1)?;
+                if effect == "staff" {
+                    let name = self.resource_name(call, 2)?;
+                    let bytes = self.game.assets_mut().read(&name, 1024 * 1024)?;
+                    let script = self.decode_text(&bytes).into_owned();
+                    if self.text.is_none() {
+                        self.text = Some(Text::open(self.text_encoding == encoding_rs::GBK)?);
+                    }
+                    let roll = crate::staff::StaffRoll::open(
+                        &script,
+                        target,
+                        self.timers.now(),
+                        self.text.as_ref().unwrap(),
+                        self.game.assets_mut(),
+                        &mut self.graphics,
+                    )?;
+                    return self
+                        .effects
+                        .start_staff(roll, &mut self.graphics)
+                        .map(|handle| Some(Word::Integer(handle)));
+                }
                 if matches!(effect.as_str(), "light" | "paper" | "snow") {
                     let kind = match effect.as_str() {
                         "paper" => crate::effects::ParticleKind::Paper,
@@ -1412,7 +1432,9 @@ impl Host {
             }
             216 => {
                 let id = self.arg(call, 0)?.integer()?;
-                if let Some(values) = self
+                if let Some(status) = self.effects.staff_status(id, self.timers.now()) {
+                    status
+                } else if let Some(values) = self
                     .effects
                     .sprite_end(id)
                     .or_else(|| self.effects.zoom_end(id))

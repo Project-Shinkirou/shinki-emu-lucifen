@@ -14,6 +14,7 @@ mod movie;
 mod native;
 mod random;
 mod sound;
+mod staff;
 mod state;
 mod strip;
 mod text;
