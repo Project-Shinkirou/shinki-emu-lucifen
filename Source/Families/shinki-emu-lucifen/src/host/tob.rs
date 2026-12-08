@@ -480,16 +480,16 @@ impl TobExecution {
             (
                 63,
                 [
-                    TobOperand::Integer(0),
+                    TobOperand::Omitted | TobOperand::Integer(0 | 1),
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                     TobOperand::Omitted,
                 ],
             ) => {
-                if let Some(handle) = host.tob_paper_effect {
-                    // The corresponding sibling routine disables spawning;
-                    // particles already in view continue to the end of their path.
-                    host.effects
-                        .configure_particles(handle, None, &mut host.graphics);
+                // The matching sibling scene invokes native 208 to clear
+                // its retained task handle after the background transition.
+                host.stop_tob_haze();
+                if let Some(handle) = host.tob_paper_effect.take() {
+                    host.effects.stop(handle, &mut host.graphics);
                 }
             }
             (

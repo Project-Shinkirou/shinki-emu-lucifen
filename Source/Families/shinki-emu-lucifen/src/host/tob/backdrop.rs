@@ -73,9 +73,7 @@ impl Host {
             2 => "(1,0,20)",
             _ => return Err(invalid("unknown Lucifen background haze preset")),
         };
-        if let Some(previous) = self.tob_backdrop.haze.take() {
-            self.effects.stop(previous, &mut self.graphics);
-        }
+        self.stop_tob_haze();
         let handle = self.effects.start_haze(
             self.graphics.display(),
             spec,
@@ -86,6 +84,12 @@ impl Host {
         )?;
         self.tob_backdrop.haze = (handle != 0).then_some(handle);
         Ok(())
+    }
+
+    pub(super) fn stop_tob_haze(&mut self) {
+        if let Some(handle) = self.tob_backdrop.haze.take() {
+            self.effects.stop(handle, &mut self.graphics);
+        }
     }
 
     fn update_tob_backdrop(&mut self, appearance: Backdrop) -> io::Result<()> {
