@@ -21,6 +21,7 @@ pub(super) enum Progress {
 enum WaitFor {
     Transition(i32),
     Motion(i32),
+    Time { start: u32, duration: u32 },
 }
 
 pub(super) struct TobExecution {
@@ -63,6 +64,9 @@ impl TobExecution {
                         host.effects.stop(handle, &mut host.graphics);
                     }
                     host.effects.playing(handle)
+                }
+                WaitFor::Time { start, duration } => {
+                    !host.skip_key(false) && host.timers.now().wrapping_sub(start) < duration
                 }
             };
             if active {
@@ -185,6 +189,15 @@ impl TobExecution {
                 let limit = host.encoded_prefix_length(caption, host.slot_chapter.len() - 1);
                 host.slot_chapter.fill(0);
                 host.slot_chapter[..limit].copy_from_slice(&caption[..limit]);
+            }
+            (20, [TobOperand::Integer(ms)]) => {
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative wait duration"))?;
+                self.wait = Some(WaitFor::Time {
+                    start: host.timers.now(),
+                    duration,
+                });
+                return Ok(Progress::Wait);
             }
             (24, [speaker, voice]) => {
                 self.line.speaker = message::optional_string(speaker)
@@ -407,6 +420,17 @@ impl TobExecution {
                 self.prepare_back_order(*slot as usize);
             }
             (
+                80,
+                [
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
+                    TobOperand::TaggedInteger { tag: 2, value: -1 },
+                ],
+            ) => {
+                for slot in 0..host.tob_actors.len() {
+                    self.prepare_pose(host, slot, actors::ActorEdit::Hide);
+                }
+            }
+            (
                 81,
                 [
                     TobOperand::Integer(slot @ (0..=4)),
@@ -493,9 +517,58 @@ impl TobExecution {
                 if host.graphics.transition_active(target) {
                     self.wait = Some(WaitFor::Transition(target));
                 } else {
+                    self.apply_prepared_scene(host)?;
                     host.graphics.present_display()?;
                 }
                 return Ok(Progress::Wait);
+            }
+            (
+                95,
+                [
+                    TobOperand::Integer(86),
+                    TobOperand::Integer(ms),
+                    TobOperand::Integer(reverse @ (0 | 1)),
+                ],
+            ) => {
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "negative split transition duration")
+                })?;
+                self.transition(
+                    host,
+                    position,
+                    duration,
+                    Some(TransitionTransform::VerticalSplit {
+                        reverse: *reverse != 0,
+                    }),
+                )?;
+            }
+            (
+                96,
+                [
+                    TobOperand::Integer(effect),
+                    TobOperand::Integer(ms),
+                    a,
+                    b,
+                    c,
+                ],
+            ) => {
+                let [Some(a), Some(b), Some(c)] = [a, b, c].map(effect_parameter) else {
+                    return Err(self.unsupported(position, "invalid scene transition parameters"));
+                };
+                let transform = scene_transform(*effect, a, b, c)
+                    .ok_or_else(|| self.unsupported(position, "scene transition effect"))?;
+                let duration = match ms {
+                    0 => 1000,
+                    _ => u32::try_from(*ms).map_err(|_| {
+                        self.unsupported(position, "negative scene transition duration")
+                    })?,
+                };
+                let duration = if matches!(transform, TransitionTransform::Wave { .. }) {
+                    duration.max(2)
+                } else {
+                    duration
+                };
+                self.transition(host, position, duration, Some(transform))?;
             }
             (
                 101,
@@ -775,6 +848,46 @@ impl Host {
 
 fn motion_path(path: &[u8]) -> Result<&str, std::str::Utf8Error> {
     std::str::from_utf8(path.strip_suffix(&[0]).unwrap_or(path))
+}
+
+fn effect_parameter(operand: &TobOperand<'_>) -> Option<i32> {
+    match operand {
+        TobOperand::Integer(value) => Some(*value),
+        TobOperand::Omitted => Some(0),
+        _ => None,
+    }
+}
+
+fn scene_transform(effect: i32, a: i32, b: i32, c: i32) -> Option<TransitionTransform> {
+    // The sibling function library uses these indices in its effect jump table.
+    Some(match effect {
+        0 => TransitionTransform::ZoomFlip {
+            mode: (a as u8).min(6),
+            sampling: b as u8,
+        },
+        1 => TransitionTransform::Wave {
+            mode: a,
+            amplitude: b,
+            frequency: c,
+            border: [[0; 3]; 2],
+        },
+        2 => TransitionTransform::Mosaic {
+            alignment: if (1..=4).contains(&a) { a as u8 } else { 0 },
+            size: b.max(1) as u32,
+            fit_aspect: c != 0,
+        },
+        3 => TransitionTransform::RotateAxis { direction: a as u8 },
+        4 => TransitionTransform::RotateCenter {
+            style: a as u8,
+            sampling: b as u8,
+        },
+        5 => TransitionTransform::AddSubtract { flags: a as u8 },
+        6 => TransitionTransform::HorizontalBlur {
+            cross: a != 0,
+            radius: (b as u8).clamp(1, 127),
+        },
+        _ => return None,
+    })
 }
 
 fn actor_position(

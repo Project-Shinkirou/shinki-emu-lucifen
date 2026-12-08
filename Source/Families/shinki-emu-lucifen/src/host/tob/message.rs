@@ -66,7 +66,8 @@ impl TobExecution {
                 if host.display_message_window(handle, true, false)?.is_some() {
                     host.graphics.show_texture(handle, true);
                     let voice = self.line.voice.take();
-                    host.tob_play_voice(voice.as_deref())?;
+                    let audible = !host.skip_tob_message();
+                    host.tob_play_voice(voice.as_deref().filter(|_| audible))?;
                     self.line_stage = Some(LineStage::Revealing(id));
                 }
                 Ok(true)
@@ -80,7 +81,9 @@ impl TobExecution {
                     if !matches!(state, 3 | 4) || self.poll_choice(host, handle)? {
                         return Ok(true);
                     }
-                } else if state != 4 && (state != 3 || !host.message_confirm()) {
+                } else if state != 4
+                    && (state != 3 || !(host.message_confirm() || host.skip_tob_message()))
+                {
                     return Ok(true);
                 }
                 host.input.next_tick();
@@ -97,6 +100,16 @@ impl TobExecution {
 }
 
 impl Host {
+    fn skip_tob_message(&self) -> bool {
+        self.skip_key(false)
+            && (self.application_options.get(4, 1).unwrap_or(0) == 0
+                || self
+                    .dialogue
+                    .packet
+                    .as_ref()
+                    .is_some_and(|message| message.previously_seen))
+    }
+
     fn tob_play_voice(&mut self, voice: Option<&[u8]>) -> io::Result<()> {
         self.channels.lock().unwrap().stop(SCENARIO_VOICE_CHANNEL);
         if let Some(voice) = voice
