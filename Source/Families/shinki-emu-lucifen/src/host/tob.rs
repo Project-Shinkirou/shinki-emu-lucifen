@@ -4,6 +4,7 @@ use crate::graphics::TransitionTransform;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
+mod choice;
 mod message;
 pub(super) use message::MessageWindow;
 
@@ -31,6 +32,7 @@ pub(super) struct TobExecution {
     transitioning: Option<i32>,
     line: message::Draft,
     line_stage: Option<message::LineStage>,
+    choice: Option<choice::Draft>,
 }
 
 impl TobExecution {
@@ -45,6 +47,7 @@ impl TobExecution {
             transitioning: None,
             line: message::Draft::default(),
             line_stage: None,
+            choice: None,
         }
     }
 
@@ -125,11 +128,30 @@ impl TobExecution {
                 if self.line.text.is_none() {
                     return Err(self.unsupported(position, "line number without dialogue text"));
                 }
-                self.line_stage = Some(message::LineStage::Numbered(id));
+                if let Some(choice) = &mut self.choice {
+                    choice.number(id)?;
+                } else {
+                    self.line_stage = Some(message::LineStage::Numbered(id));
+                }
+            }
+            (13, [TobOperand::Integer(0), entries @ .., TobOperand::Integer(0)])
+                if entries.len() == 8 && self.choice.is_some() =>
+            {
+                self.choice.as_mut().unwrap().set_options(entries)?;
+            }
+            (14, []) if self.line.text.is_some() && self.choice.is_none() => {
+                self.choice = Some(choice::Draft::default());
             }
             (16, []) => {
                 let Some(message::LineStage::Numbered(id)) = self.line_stage else {
                     return Err(self.unsupported(position, "dialogue wait without a line number"));
+                };
+                self.line_stage = Some(message::LineStage::Starting(id));
+                return Ok(Progress::Wait);
+            }
+            (17, []) => {
+                let Some(id) = self.choice.as_ref().and_then(choice::Draft::ready) else {
+                    return Err(self.unsupported(position, "incomplete choice"));
                 };
                 self.line_stage = Some(message::LineStage::Starting(id));
                 return Ok(Progress::Wait);

@@ -209,13 +209,20 @@ impl Vm {
     }
 
     pub(crate) fn tob_variable(&self, id: u32) -> io::Result<i32> {
+        self.read(self.tob_variable_address(id)?)?.integer()
+    }
+
+    pub(crate) fn set_tob_variable(&mut self, id: u32, value: i32) -> io::Result<()> {
+        self.write(self.tob_variable_address(id)?, Word::Integer(value))
+    }
+
+    fn tob_variable_address(&self, id: u32) -> io::Result<Address> {
         let id = id as usize;
         let variable = *self
             .variables
             .get(id)
             .ok_or_else(|| invalid("unknown Lucifen TOB variable"))?;
-        self.read(self.variable_destination(id, variable)?)?
-            .integer()
+        self.variable_destination(id, variable)
     }
 
     fn variable_matches(variable: Variable, persistence: u8, storage: u8) -> bool {

@@ -3707,13 +3707,36 @@ impl Host {
 
     fn append_text_list_row(&mut self, call: NativeCall) -> io::Result<i32> {
         let id = self.arg(call, 0)?.integer()?;
-        let Some(list) = self.menu.text_lists.get(&id) else {
+        if !self.menu.text_lists.contains_key(&id) {
             return Ok(4);
-        };
+        }
         let input = self.arg(call, 1)?;
         if input == Word::Integer(0) {
             return Ok(1);
         }
+        let text = self.game.vm().text(input.address()?)?;
+        let text = self.decode_text(&text).into_owned();
+        let style = self.arg(call, 3)?.integer()?;
+        let disabled = style != 0 && (call.function != 777 || style != -1);
+        let command = if call.function == 777 && style != -1 {
+            let command = self.arg(call, 5)?.integer()?;
+            (command >= 0).then_some(command)
+        } else {
+            None
+        };
+        self.draw_text_list_row(id, text, disabled, command)
+    }
+
+    fn draw_text_list_row(
+        &mut self,
+        id: i32,
+        text: String,
+        disabled: bool,
+        command: Option<i32>,
+    ) -> io::Result<i32> {
+        let Some(list) = self.menu.text_lists.get(&id) else {
+            return Ok(4);
+        };
         let [width, height, _] = list.layout;
         let Some(atlas_width) = width.checked_mul(2).filter(|&width| width > 0) else {
             return Ok(1);
@@ -3739,16 +3762,6 @@ impl Host {
         let text_y = top.saturating_add(inset_y).clamp(0, height);
         let Some(mut font) = self.fonts.get(&list.font).cloned() else {
             return Ok(1);
-        };
-        let text = self.game.vm().text(input.address()?)?;
-        let text = self.decode_text(&text).into_owned();
-        let style = self.arg(call, 3)?.integer()?;
-        let disabled = style != 0 && (call.function != 777 || style != -1);
-        let command = if call.function == 777 && style != -1 {
-            let command = self.arg(call, 5)?.integer()?;
-            (command >= 0).then_some(command)
-        } else {
-            None
         };
         if self.text.is_none() {
             self.text = Some(Text::open(self.text_encoding == encoding_rs::GBK)?);

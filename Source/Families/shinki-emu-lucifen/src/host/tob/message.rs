@@ -76,7 +76,11 @@ impl TobExecution {
                 let state = host.menu.message_state(handle);
                 // The Confirm edge used to reveal text in a presentation tick is
                 // consumed in that tick. A new edge is required to turn the page.
-                if state != 4 && (state != 3 || !host.message_confirm()) {
+                if self.choice.is_some() {
+                    if !matches!(state, 3 | 4) || self.poll_choice(host, handle)? {
+                        return Ok(true);
+                    }
+                } else if state != 4 && (state != 3 || !host.message_confirm()) {
                     return Ok(true);
                 }
                 host.input.next_tick();
@@ -183,19 +187,10 @@ impl Host {
         y: i32,
         is_backlog: bool,
     ) -> io::Result<i32> {
-        let mut load =
-            |variant| self.load_scroll_bitmap(&format!("sys/{prefix}_frm_{variant}.elg"));
-        let base = load('b')?;
-        let size = [base.width, base.height];
-        let source = ScrollSkin {
-            base: Some(base),
-            primary_mask: Some(load('a')?),
-            secondary_mask: Some(load('g')?),
-        };
-        let mode = self.application_options.get(2, 6).unwrap_or(0) != 0;
-        let [r, g, b] = packed_rgb(self.application_options.get(2, 8).unwrap_or(0) as u32);
-        let alpha = self.application_options.get(2, 7).unwrap_or(255) as u8;
-        let skin = source.render(mode, [r, g, b, alpha])?;
+        let source = self.tob_ui_skin(&format!("{prefix}_frm_"))?;
+        let (mode, color) = self.tob_ui_appearance();
+        let skin = source.render(mode, color)?.expect("TOB UI skin has a base");
+        let size = [skin.width, skin.height];
         self.menu.create_scroll_control(
             &mut self.graphics,
             ScrollSetup {
@@ -204,9 +199,25 @@ impl Host {
                 font,
                 priority: 1500,
                 is_backlog,
-                skin,
+                skin: Some(skin),
                 skin_source: source,
             },
         )
+    }
+
+    pub(super) fn tob_ui_skin(&mut self, prefix: &str) -> io::Result<ScrollSkin> {
+        let mut load = |variant| self.load_scroll_bitmap(&format!("sys/{prefix}{variant}.elg"));
+        Ok(ScrollSkin {
+            base: Some(load('b')?),
+            primary_mask: Some(load('a')?),
+            secondary_mask: Some(load('g')?),
+        })
+    }
+
+    pub(super) fn tob_ui_appearance(&self) -> (bool, [u8; 4]) {
+        let mode = self.application_options.get(2, 6).unwrap_or(0) != 0;
+        let [r, g, b] = packed_rgb(self.application_options.get(2, 8).unwrap_or(0) as u32);
+        let alpha = self.application_options.get(2, 7).unwrap_or(255) as u8;
+        (mode, [r, g, b, alpha])
     }
 }
