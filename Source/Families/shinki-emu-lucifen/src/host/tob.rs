@@ -571,13 +571,17 @@ impl TobExecution {
                 73,
                 [
                     TobOperand::Integer(slot @ (0..=4)),
-                    TobOperand::Bytes(pose),
-                    TobOperand::Integer(-1) | TobOperand::TaggedInteger { tag: 2, value: -1 },
+                    pose @ (TobOperand::Bytes(_) | TobOperand::Omitted),
+                    TobOperand::Integer(anchor @ (-1..=2))
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: anchor @ (-1..=2),
+                    },
                     TobOperand::Integer(0) | TobOperand::TaggedInteger { tag: 2, value: 0 },
                     TobOperand::Omitted,
                 ],
             ) => {
-                self.load_live_pose(host, position, *slot as usize, pose)?;
+                self.load_live_pose(host, position, *slot as usize, pose, *anchor)?;
             }
             (
                 73,

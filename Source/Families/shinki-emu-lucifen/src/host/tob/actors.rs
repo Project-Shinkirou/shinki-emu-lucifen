@@ -68,15 +68,23 @@ impl TobExecution {
         host: &mut Host,
         position: usize,
         slot: usize,
-        pose: &[u8],
+        pose: &TobOperand<'_>,
+        anchor: i32,
     ) -> io::Result<()> {
+        let TobOperand::Bytes(pose) = pose else {
+            return host.apply_tob_actor_edit(host.graphics.display(), slot, &ActorEdit::Hide);
+        };
         let bitmap = self.load_pose(host, position, pose)?;
-        let (x, y) = host.graphics.surface(bitmap)?.origin;
+        let image = host.graphics.surface(bitmap)?;
+        let (x, y) = image.origin;
         let origin = [i32::from(x), i32::from(y)];
+        let viewport = [host.system.width as i32, host.system.height as i32];
+        let explicit = actor_position(viewport, origin, image.width as i32, anchor, false);
         let position = host.tob_actors[slot]
             .visible
+            .filter(|_| anchor == -1)
             .and_then(|texture| host.graphics.sprite_geometry(texture))
-            .map_or(origin, |geometry| preserve_actor_offset(origin, geometry));
+            .map_or(explicit, |geometry| preserve_actor_offset(origin, geometry));
         let texture = host.graphics.texture_from_surface(bitmap, None, position);
         host.graphics.free(bitmap);
         if let Some(old) = host.tob_actors[slot].staged.replace(texture?) {
