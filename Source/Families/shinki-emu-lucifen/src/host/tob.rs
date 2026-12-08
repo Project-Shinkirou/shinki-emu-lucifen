@@ -6,6 +6,13 @@ use std::{collections::BTreeSet, io};
 
 const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Actor {
+    staged: Option<i32>,
+    visible: Option<i32>,
+    motion: Option<i32>,
+}
+
 pub(super) enum Progress {
     Continue,
     Wait,
@@ -195,6 +202,59 @@ impl TobExecution {
                     host.effects.stop(old, &mut host.graphics);
                 }
             }
+            (
+                73,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Bytes(pose),
+                    TobOperand::Integer(-1),
+                    TobOperand::Integer(0),
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let pose = pose.strip_suffix(&[0]).unwrap_or(pose);
+                if pose.is_empty()
+                    || !pose
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                {
+                    return Err(self.unsupported(position, "invalid character pose name"));
+                }
+                let pose = std::str::from_utf8(pose).expect("ASCII pose name");
+                let image = host
+                    .game
+                    .assets_mut()
+                    .read(&format!("chr/{pose}.elg"), 64 * 1024 * 1024)?;
+                let bitmap = host.graphics.load(&image)?;
+                let (x, y) = host.graphics.surface(bitmap)?.origin;
+                let texture =
+                    host.graphics
+                        .texture_from_surface(bitmap, None, [i32::from(x), i32::from(y)]);
+                host.graphics.free(bitmap);
+                let texture = texture?;
+                if let Some(old) = host.tob_actors[*slot as usize].staged.replace(texture) {
+                    host.graphics.free_texture(old);
+                }
+            }
+            (
+                81,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let path = path.strip_suffix(&[0]).unwrap_or(path);
+                let path = std::str::from_utf8(path)
+                    .map_err(|_| self.unsupported(position, "non-ASCII character movement"))?;
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "negative character movement duration")
+                })?;
+                self.move_actor(host, position, *slot as usize, path, duration)?;
+            }
             (93, [TobOperand::Integer(ms)]) => {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
@@ -320,6 +380,50 @@ impl TobExecution {
         host.graphics.free(bitmap);
         if !installed? {
             return Err(self.unsupported(position, "invalid background target"));
+        }
+        Ok(())
+    }
+
+    fn move_actor(
+        &self,
+        host: &mut Host,
+        position: usize,
+        slot: usize,
+        path: &str,
+        duration: u32,
+    ) -> io::Result<()> {
+        let actor = &mut host.tob_actors[slot];
+        let texture = actor
+            .staged
+            .or(actor.visible)
+            .ok_or_else(|| self.unsupported(position, "character movement without a pose"))?;
+        let target = host.graphics.display();
+        if actor.staged.is_some()
+            && host
+                .graphics
+                .attach_layer(target, texture, slot as u32, 0, false, false)
+                != 0
+        {
+            return Err(self.unsupported(position, "invalid character layer"));
+        }
+        if let Some(motion) = actor.motion.take() {
+            host.effects.stop(motion, &mut host.graphics);
+        }
+        let motion = host.effects.start_sprite(
+            texture,
+            path,
+            duration,
+            host.timers.now(),
+            &mut host.graphics,
+        );
+        if motion.is_err() && actor.staged.is_some() {
+            host.graphics.remove_layer(target, texture);
+        }
+        actor.motion = Some(motion?).filter(|&motion| motion != 0);
+        if actor.staged.take().is_some()
+            && let Some(old) = actor.visible.replace(texture)
+        {
+            host.graphics.free_texture(old);
         }
         Ok(())
     }
