@@ -489,6 +489,7 @@ pub(crate) enum TransitionTransform {
 
 pub(crate) struct TransitionQuake {
     pub(crate) amplitude: [i32; 2],
+    pub(crate) frequency: i32,
     pub(crate) end_gain: f64,
     pub(crate) fill_edges: bool,
 }
@@ -3055,13 +3056,23 @@ impl Graphics {
                     f64::from(elapsed.min(transition.duration)) / f64::from(transition.duration)
                 };
                 let gain = 1.0 - (1.0 - quake.end_gain) * fraction;
-                let offset = crate::effects::random_quake_offset(
-                    quake.amplitude,
-                    gain,
-                    transition.reverse,
-                    random,
-                );
-                transition.reverse = !transition.reverse;
+                let offset = if quake.frequency != 0 && transition.duration != u32::MAX {
+                    crate::effects::periodic_quake_offset(
+                        quake.amplitude,
+                        quake.frequency,
+                        fraction,
+                        gain,
+                    )
+                } else {
+                    let offset = crate::effects::random_quake_offset(
+                        quake.amplitude,
+                        gain,
+                        transition.reverse,
+                        random,
+                    );
+                    transition.reverse = !transition.reverse;
+                    offset
+                };
                 self.dirty |= transition.displacement != offset;
                 transition.displacement = offset;
             }

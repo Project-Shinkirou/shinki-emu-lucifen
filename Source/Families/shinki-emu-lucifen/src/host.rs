@@ -1692,6 +1692,7 @@ impl Host {
                                 self.arg(call, 5)?.integer()?,
                                 self.arg(call, 6)?.integer()?,
                             ],
+                            frequency: 0,
                             end_gain,
                             fill_edges: self.arg(call, 7)?.integer()? != 0,
                         };

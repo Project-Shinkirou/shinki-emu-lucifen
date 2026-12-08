@@ -1309,11 +1309,7 @@ impl Quake {
         };
         let gain = 1.0 - (1.0 - settings.end_gain) * progress;
         let offset = if settings.frequency != 0 && settings.duration != u32::MAX {
-            let phase = (256.0 * f64::from(settings.frequency) * progress) as i64 - 128;
-            let wave = (phase as f64 * std::f64::consts::TAU / 512.0).cos();
-            settings
-                .amplitude
-                .map(|amplitude| (f64::from(amplitude) * wave * gain) as i32)
+            periodic_quake_offset(settings.amplitude, settings.frequency, progress, gain)
         } else {
             self.positive = !self.positive;
             random_quake_offset(settings.amplitude, gain, self.positive, random)
@@ -1336,6 +1332,17 @@ impl Quake {
             self.started = self.started.wrapping_add(now.wrapping_sub(since));
         }
     }
+}
+
+pub(crate) fn periodic_quake_offset(
+    amplitude: [i32; 2],
+    frequency: i32,
+    fraction: f64,
+    gain: f64,
+) -> [i32; 2] {
+    let phase = (256.0 * f64::from(frequency) * fraction) as i64 - 128;
+    let wave = (phase as f64 * std::f64::consts::TAU / 512.0).cos();
+    amplitude.map(|amplitude| (f64::from(amplitude) * wave * gain) as i32)
 }
 
 pub(crate) fn random_quake_offset(

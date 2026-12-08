@@ -1,4 +1,4 @@
-use super::Host;
+use super::{Host, TobExecution};
 use crate::effects::HazeTiming;
 use shinki_emu_lucifen_formats::TobOperand;
 use std::io;
@@ -12,6 +12,48 @@ pub(in crate::host) struct Backdrop {
     letterbox: bool,
     blur: u32,
     wave: Option<i32>,
+}
+
+pub(super) struct Scope {
+    source: Option<i32>,
+    window: Option<[i32; 4]>,
+}
+
+impl TobExecution {
+    pub(super) fn begin_backdrop_scope(
+        &mut self,
+        host: &mut Host,
+        next_scene: bool,
+    ) -> io::Result<()> {
+        if next_scene {
+            self.apply_prepared_scene(host)?;
+        }
+        self.backdrop_scopes.push(Scope {
+            source: host.tob_backdrop.source,
+            window: host.graphics.background_window(host.graphics.display()),
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish_backdrop_scope(
+        &mut self,
+        host: &mut Host,
+        position: usize,
+        commit: bool,
+    ) -> io::Result<()> {
+        let scope = self.backdrop_scopes.pop().ok_or_else(|| {
+            self.unsupported(position, "background scope end without a beginning")
+        })?;
+        host.stop_tob_background_motion();
+        if !commit
+            && scope.source == host.tob_backdrop.source
+            && let Some(window) = scope.window
+        {
+            host.graphics
+                .set_background_window(host.graphics.display(), window);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn boolean_operand(operand: &TobOperand<'_>) -> Option<bool> {

@@ -34,6 +34,7 @@ pub(super) struct TobExecution {
     boundaries: BTreeSet<usize>,
     offset: usize,
     prepared_scene: Option<actors::PreparedScene>,
+    backdrop_scopes: Vec<backdrop::Scope>,
     wait: Option<WaitFor>,
     line: message::Draft,
     line_stage: Option<message::LineStage>,
@@ -50,6 +51,7 @@ impl TobExecution {
             boundaries,
             offset: 0,
             prepared_scene: None,
+            backdrop_scopes: Vec::new(),
             wait: None,
             line: message::Draft::default(),
             line_stage: None,
@@ -319,21 +321,63 @@ impl TobExecution {
                 }
             }
             (
+                40,
+                [
+                    next_scene @ (TobOperand::Omitted | TobOperand::Integer(0 | 1)),
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                self.begin_backdrop_scope(host, matches!(next_scene, TobOperand::Integer(1)))?;
+            }
+            (41, [commit @ (TobOperand::Omitted | TobOperand::Integer(0 | 1))]) => {
+                self.finish_backdrop_scope(
+                    host,
+                    position,
+                    matches!(commit, TobOperand::Integer(1)),
+                )?;
+            }
+            (
+                43,
+                [
+                    TobOperand::Bytes(scale),
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let scale = effect_decimal(scale)
+                    .filter(|scale| *scale > 0.0)
+                    .ok_or_else(|| self.unsupported(position, "invalid background zoom scale"))?;
+                let display = host.graphics.display();
+                host.stop_tob_background_motion();
+                let window =
+                    crate::effects::Effects::zoom_window(display, [*x, *y], scale, &host.graphics)
+                        .ok_or_else(|| {
+                            self.unsupported(position, "background zoom without an image")
+                        })?;
+                host.graphics.set_background_window(display, window);
+            }
+            (
                 45,
                 [
                     TobOperand::Bytes(scale),
                     TobOperand::Integer(x),
                     TobOperand::Integer(y),
                     TobOperand::Integer(ms),
-                    TobOperand::Omitted,
-                    TobOperand::Omitted,
+                    ease @ (TobOperand::Omitted | TobOperand::Bytes(_)),
+                    TobOperand::Omitted | TobOperand::Integer(1),
                 ],
             ) => {
-                let scale = motion_path(scale)
-                    .ok()
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .filter(|value| value.is_finite() && *value > 0.0)
+                let scale = effect_decimal(scale)
+                    .filter(|scale| *scale > 0.0)
                     .ok_or_else(|| self.unsupported(position, "invalid background zoom scale"))?;
+                let ease = if let TobOperand::Bytes(value) = ease {
+                    effect_decimal(value).ok_or_else(|| {
+                        self.unsupported(position, "invalid background zoom easing")
+                    })?
+                } else {
+                    0.0
+                };
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background zoom duration"))?;
                 host.stop_tob_background_motion();
@@ -342,7 +386,7 @@ impl TobExecution {
                     ZoomSettings {
                         center: [*x, *y],
                         scale,
-                        ease: 0.0,
+                        ease,
                         duration,
                     },
                     host.timers.now(),
@@ -920,17 +964,36 @@ impl TobExecution {
                 self.prepare_hide_all_actors(host);
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
             }
-            (
-                105,
-                [
-                    TobOperand::Integer(x),
-                    TobOperand::Integer(y),
-                    TobOperand::Integer(ms) | TobOperand::TaggedInteger { tag: 2, value: ms },
-                    TobOperand::Omitted,
-                    TobOperand::Omitted,
-                    TobOperand::TaggedInteger { tag: 2, value: 1 },
-                ],
-            ) => {
+            (105 | 106, [TobOperand::Integer(x), TobOperand::Integer(y), timing @ ..]) => {
+                let (frequency, duration) = match (opcode, timing) {
+                    (
+                        105,
+                        [
+                            duration,
+                            TobOperand::Omitted,
+                            TobOperand::Omitted,
+                            TobOperand::TaggedInteger { tag: 2, value: 1 },
+                        ],
+                    ) => (0, duration),
+                    (
+                        106,
+                        [
+                            TobOperand::Integer(cycles),
+                            duration,
+                            TobOperand::Omitted,
+                            TobOperand::Omitted,
+                            TobOperand::TaggedInteger { tag: 2, value: 1 },
+                        ],
+                    ) => (*cycles, duration),
+                    _ => {
+                        return Err(self.unsupported(position, "invalid quake transition operands"));
+                    }
+                };
+                let (TobOperand::Integer(ms) | TobOperand::TaggedInteger { tag: 2, value: ms }) =
+                    duration
+                else {
+                    return Err(self.unsupported(position, "invalid quake transition duration"));
+                };
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative quake duration"))?;
                 let duration = if duration == 0 { 500 } else { duration };
@@ -940,6 +1003,7 @@ impl TobExecution {
                     SceneEffect {
                         quake: Some(TransitionQuake {
                             amplitude: [*x, *y],
+                            frequency,
                             end_gain: 0.0,
                             fill_edges: false,
                         }),
@@ -1338,6 +1402,15 @@ fn plane_flag(operand: &TobOperand<'_>) -> Option<bool> {
 
 fn motion_path(path: &[u8]) -> Result<&str, std::str::Utf8Error> {
     std::str::from_utf8(path.strip_suffix(&[0]).unwrap_or(path))
+}
+
+fn effect_decimal(value: &[u8]) -> Option<f64> {
+    motion_path(value)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
 }
 
 fn effect_parameter(operand: &TobOperand<'_>) -> Option<i32> {
