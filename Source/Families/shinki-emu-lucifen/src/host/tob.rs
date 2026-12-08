@@ -998,21 +998,21 @@ impl TobExecution {
             (
                 95,
                 [
-                    TobOperand::Integer(86),
+                    TobOperand::Integer(operation @ (29 | 86)),
                     TobOperand::Integer(ms),
                     TobOperand::Integer(reverse @ (0 | 1)),
                 ],
             ) => {
-                let duration = u32::try_from(*ms).map_err(|_| {
-                    self.unsupported(position, "negative split transition duration")
-                })?;
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative wipe transition duration"))?;
                 self.transition(
                     host,
                     position,
                     SceneEffect {
-                        transform: Some(TransitionTransform::VerticalSplit {
-                            reverse: *reverse != 0,
-                        }),
+                        transform: TransitionTransform::native_wipe(
+                            *operation as u8,
+                            *reverse != 0,
+                        ),
                         ..SceneEffect::crossfade(duration)
                     },
                 )?;

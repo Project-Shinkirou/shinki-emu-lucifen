@@ -1708,15 +1708,14 @@ impl Host {
                     "trans" => {
                         let operation = self.arg(call, 5)?.integer()? as u8;
                         let reverse = self.arg(call, 6)?.integer()? != 0;
-                        let transform = match operation {
-                            86 => crate::graphics::TransitionTransform::VerticalSplit { reverse },
-                            _ => {
-                                return Err(io::Error::new(
+                        let transform =
+                            crate::graphics::TransitionTransform::native_wipe(operation, reverse)
+                                .ok_or_else(|| {
+                                io::Error::new(
                                     io::ErrorKind::Unsupported,
                                     format!("unsupported Lucifen transform transition {operation}"),
-                                ));
-                            }
-                        };
+                                )
+                            })?;
                         (None, None, Some(transform))
                     }
                     _ => {

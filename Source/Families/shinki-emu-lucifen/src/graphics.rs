@@ -481,6 +481,9 @@ pub(crate) enum TransitionTransform {
     VerticalSplit {
         reverse: bool,
     },
+    LeftSemicircle {
+        reverse: bool,
+    },
     HorizontalBlur {
         cross: bool,
         radius: u8,
@@ -514,6 +517,16 @@ pub(crate) enum TransitionTransform {
         mode: u8,
         sampling: u8,
     },
+}
+
+impl TransitionTransform {
+    pub(crate) fn native_wipe(operation: u8, reverse: bool) -> Option<Self> {
+        match operation {
+            29 => Some(Self::LeftSemicircle { reverse }),
+            86 => Some(Self::VerticalSplit { reverse }),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) struct TransitionQuake {
@@ -765,6 +778,35 @@ impl Transition {
                     target.height as i32 - height as i32,
                     None,
                 );
+            }
+            return;
+        }
+        if let Some(TransitionTransform::LeftSemicircle { reverse }) = self.transform {
+            let phase = if reverse {
+                256 - self.transform_progress
+            } else {
+                self.transform_progress
+            };
+            if phase == 256 {
+                return;
+            }
+            let width = u64::from(target.width);
+            let middle = i64::from(target.height / 2);
+            let diameter =
+                (2.0 * ((width * width) as f64 + (middle * middle) as f64).sqrt()) as u64;
+            let diameter = (diameter * u64::from(phase)) >> 8;
+            let radius_squared = (diameter * diameter / 4) as f64;
+            let stride = width as usize * 4;
+            for (y, (old, new)) in source
+                .pixels
+                .chunks_exact(stride)
+                .zip(target.pixels.chunks_exact_mut(stride))
+                .enumerate()
+            {
+                let offset = y as i64 - middle;
+                let span = (radius_squared - (offset * offset) as f64).max(0.0).sqrt() as usize;
+                let start = span.min(width as usize) * 4;
+                new[start..].copy_from_slice(&old[start..]);
             }
             return;
         }
@@ -3095,7 +3137,8 @@ impl Graphics {
             if let Some(transform) = transition.transform {
                 let end = match transform {
                     TransitionTransform::ColorFlash { .. } => u64::from(transition.duration),
-                    TransitionTransform::VerticalSplit { .. } => 256,
+                    TransitionTransform::VerticalSplit { .. }
+                    | TransitionTransform::LeftSemicircle { .. } => 256,
                     TransitionTransform::RotateAxis { .. } => 256,
                     TransitionTransform::RotateCenter { .. } => 512,
                     TransitionTransform::AddSubtract { .. } => 255,
@@ -4306,6 +4349,35 @@ mod tests {
         graphics.update_transitions(100, &mut random);
         graphics.present_display().unwrap();
         assert_eq!(graphics.presented().unwrap().pixels(), [blue, red].concat());
+    }
+
+    #[test]
+    fn semicircle_wipe_reveals_the_new_scene_from_the_left_center() {
+        let mut graphics = Graphics::open(8, 6).unwrap();
+        let target = graphics.display();
+        let initial = [255, 0, 0, 255];
+        let incoming = [0, 0, 255, 255];
+        graphics.fill(target, None, initial);
+        graphics.present_display().unwrap();
+        graphics.fill(target, None, incoming);
+        graphics
+            .transition_to_current_scene(
+                target,
+                SceneEffect {
+                    transform: TransitionTransform::native_wipe(29, false),
+                    ..SceneEffect::crossfade(100)
+                },
+                0,
+            )
+            .unwrap();
+        let mut random = crate::random::Random::seeded(0);
+        graphics.update_transitions(50, &mut random);
+        graphics.present_display().unwrap();
+        let pixels = graphics.presented().unwrap().pixels();
+        let pixel = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..(y * 8 + x + 1) * 4];
+        assert_eq!(pixel(3, 3), incoming);
+        assert_eq!(pixel(4, 3), initial);
+        assert_eq!(pixel(3, 0), initial);
     }
 
     #[test]
