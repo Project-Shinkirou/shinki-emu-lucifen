@@ -1811,6 +1811,10 @@ fn scene_transform(effect: i32, a: i32, b: i32, c: i32) -> Option<TransitionTran
             cross: a != 0,
             radius: (b as u8).clamp(1, 127),
         },
+        40 if (a, b, c) == (0, 64, 0) => TransitionTransform::HorizontalBlur {
+            cross: false,
+            radius: 64,
+        },
         7 if (0..=3).contains(&a) && (0..=2).contains(&b) => TransitionTransform::Scroll {
             direction: a as u8,
             style: b as u8,
