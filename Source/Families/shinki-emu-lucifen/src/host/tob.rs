@@ -393,8 +393,8 @@ impl TobExecution {
             (
                 59,
                 [
-                    TobOperand::Integer(kind @ (1 | 2)),
-                    TobOperand::Integer(_),
+                    TobOperand::Integer(kind @ (0..=2)),
+                    TobOperand::Integer(amplitude),
                     TobOperand::Integer(samples),
                     TobOperand::Integer(period),
                     TobOperand::Integer(fill_edges @ (0 | 1)),
@@ -422,8 +422,9 @@ impl TobExecution {
                 else {
                     return Err(self.unsupported(position, "negative background haze parameter"));
                 };
-                host.start_tob_haze(
+                host.start_tob_background_wave(
                     *kind,
+                    *amplitude,
                     samples,
                     HazeTiming {
                         period,
@@ -494,7 +495,7 @@ impl TobExecution {
             ) => {
                 // The matching sibling scene invokes native 208 to clear
                 // its retained task handle after the background transition.
-                host.stop_tob_haze();
+                host.stop_tob_background_wave();
                 if let Some(handle) = host.tob_particle_effect.take() {
                     host.effects.stop(handle, &mut host.graphics);
                 }

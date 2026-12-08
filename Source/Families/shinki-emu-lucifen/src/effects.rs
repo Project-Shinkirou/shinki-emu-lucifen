@@ -610,6 +610,8 @@ struct Haze {
     paused_at: Option<u32>,
     timing: HazeTiming,
     decay_started: Option<(u32, i32)>,
+    full_gain: i32,
+    raster_wavelength: Option<u32>,
 }
 
 impl Haze {
@@ -625,9 +627,10 @@ impl Haze {
             return (i64::from(gain) * i64::from(remaining) / i64::from(self.timing.decay)) as i32;
         }
         if elapsed < self.timing.attack {
-            return (u64::from(elapsed) * 512 / u64::from(self.timing.attack)) as i32;
+            return (i64::from(elapsed) * i64::from(self.full_gain) / i64::from(self.timing.attack))
+                as i32;
         }
-        512
+        self.full_gain
     }
 
     fn end(&mut self, now: u32) -> bool {
@@ -650,7 +653,7 @@ impl Haze {
         let elapsed = now.wrapping_sub(self.started);
         let full = self.timing.attack.saturating_add(self.timing.sustain);
         if self.decay_started.is_none() && self.timing.sustain != 0 && elapsed >= full {
-            self.decay_started = Some((full, 512));
+            self.decay_started = Some((full, self.full_gain));
         }
         if self
             .decay_started
@@ -668,6 +671,7 @@ impl Haze {
                 phase: phase as usize,
                 gain: self.gain(elapsed),
                 fill_edges: self.timing.fill_edges,
+                raster_wavelength: self.raster_wavelength,
             },
         );
         true
@@ -2027,6 +2031,46 @@ impl Effects {
                 paused_at: None,
                 timing,
                 decay_started: None,
+                full_gain: 512,
+                raster_wavelength: None,
+            },
+        );
+        Ok(id)
+    }
+
+    pub(crate) fn start_raster_wave(
+        &mut self,
+        target: i32,
+        amplitude: i32,
+        wavelength: u32,
+        timing: HazeTiming,
+        now: u32,
+        graphics: &mut Graphics,
+    ) -> io::Result<i32> {
+        if amplitude < 0 || wavelength == 0 {
+            return Err(invalid());
+        }
+        if timing.period == 0 || graphics.background_geometry(target).is_none() {
+            return Ok(0);
+        }
+        let table = (0..512)
+            .map(|index| {
+                let phase = f64::from(index) * std::f64::consts::TAU / 512.0;
+                (phase.sin() * 65536.0) as i32
+            })
+            .collect();
+        let id = graphics.next_surface()?;
+        self.haze.insert(
+            id,
+            Haze {
+                target,
+                table,
+                started: now,
+                paused_at: None,
+                timing,
+                decay_started: None,
+                full_gain: amplitude,
+                raster_wavelength: Some(wavelength),
             },
         );
         Ok(id)
@@ -2366,5 +2410,44 @@ mod tests {
             [red, red, blue, blue].concat()
         );
         assert!(!effects.playing(handle));
+    }
+
+    #[test]
+    fn raster_wave_shifts_scanlines_horizontally_at_distinct_phases() {
+        let mut graphics = Graphics::open(2, 2).unwrap();
+        let display = graphics.display();
+        let bitmap = graphics.create(2, 2).unwrap();
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let black = [0, 0, 0, 255];
+        graphics.fill(bitmap, Some([0, 0, 2, 1]), red);
+        graphics.fill(bitmap, Some([0, 1, 2, 2]), blue);
+        graphics
+            .set_background_image(display, bitmap, [0, 0], false)
+            .unwrap();
+        let mut effects = Effects::default();
+        effects
+            .start_raster_wave(
+                display,
+                1,
+                4,
+                HazeTiming {
+                    period: 400,
+                    sustain: 0,
+                    attack: 0,
+                    decay: 0,
+                    fill_edges: true,
+                },
+                0,
+                &mut graphics,
+            )
+            .unwrap();
+        let mut random = Random::seeded(0);
+        effects.tick(100, &mut graphics, &mut random);
+        graphics.present_display().unwrap();
+        assert_eq!(
+            graphics.presented().unwrap().pixels(),
+            [black, red, blue, blue].concat()
+        );
     }
 }

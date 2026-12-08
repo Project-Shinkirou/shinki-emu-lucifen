@@ -365,6 +365,7 @@ pub(crate) struct BackgroundWarp {
     pub(crate) phase: usize,
     pub(crate) gain: i32,
     pub(crate) fill_edges: bool,
+    pub(crate) raster_wavelength: Option<u32>,
 }
 
 impl BackgroundWarp {
@@ -381,10 +382,19 @@ impl BackgroundWarp {
             .chunks_exact_mut(width as usize * 4)
             .enumerate()
         {
-            let offset = (i64::from(self.table[(self.phase + y) % self.table.len()])
-                * i64::from(self.gain))
-                >> 9;
-            let source_y = y as i64 + offset;
+            let (offset, source_y) = if let Some(wavelength) = self.raster_wavelength {
+                // The native raster effect advances a 512-entry wave using
+                // a fixed-point phase increment for each scanline.
+                let step = (512 << 16) / u64::from(wavelength);
+                let index = (self.phase + ((y as u64 * step) >> 16) as usize) & 511;
+                let offset = (i64::from(self.table[index]) * i64::from(self.gain)) >> 16;
+                (-offset, y as i64)
+            } else {
+                let offset = (i64::from(self.table[(self.phase + y) % self.table.len()])
+                    * i64::from(self.gain))
+                    >> 9;
+                (offset, y as i64 + offset)
+            };
             let (left, right) = if (0..height).contains(&source_y) {
                 (
                     (-offset).clamp(0, width) as usize,
@@ -1375,6 +1385,7 @@ impl Graphics {
             old.phase != warp.phase
                 || old.gain != warp.gain
                 || old.fill_edges != warp.fill_edges
+                || old.raster_wavelength != warp.raster_wavelength
                 || !Arc::ptr_eq(&old.table, &warp.table)
         });
         if changed {

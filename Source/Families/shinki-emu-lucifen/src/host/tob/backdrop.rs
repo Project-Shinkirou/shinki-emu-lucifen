@@ -11,7 +11,7 @@ pub(in crate::host) struct Backdrop {
     mirror_y: bool,
     letterbox: bool,
     blur: u32,
-    haze: Option<i32>,
+    wave: Option<i32>,
 }
 
 pub(super) fn boolean_operand(operand: &TobOperand<'_>) -> Option<bool> {
@@ -34,8 +34,8 @@ impl Host {
         if let Some(bitmap) = previous.source {
             self.graphics.free(bitmap);
         }
-        if let Some(haze) = previous.haze {
-            self.effects.stop(haze, &mut self.graphics);
+        if let Some(wave) = previous.wave {
+            self.effects.stop(wave, &mut self.graphics);
         }
     }
 
@@ -62,32 +62,36 @@ impl Host {
         })
     }
 
-    pub(super) fn start_tob_haze(
+    pub(super) fn start_tob_background_wave(
         &mut self,
         kind: i32,
+        amplitude: i32,
         samples: u32,
         timing: HazeTiming,
     ) -> io::Result<()> {
-        let spec = match kind {
-            1 => "(1,0,10)",
-            2 => "(1,0,20)",
-            _ => return Err(invalid("unknown Lucifen background haze preset")),
+        self.stop_tob_background_wave();
+        let target = self.graphics.display();
+        let now = self.timers.now();
+        let handle = if kind == 0 {
+            self.effects.start_raster_wave(
+                target,
+                amplitude,
+                samples,
+                timing,
+                now,
+                &mut self.graphics,
+            )?
+        } else {
+            let spec = if kind == 1 { "(1,0,10)" } else { "(1,0,20)" };
+            self.effects
+                .start_haze(target, spec, samples, timing, now, &mut self.graphics)?
         };
-        self.stop_tob_haze();
-        let handle = self.effects.start_haze(
-            self.graphics.display(),
-            spec,
-            samples,
-            timing,
-            self.timers.now(),
-            &mut self.graphics,
-        )?;
-        self.tob_backdrop.haze = (handle != 0).then_some(handle);
+        self.tob_backdrop.wave = (handle != 0).then_some(handle);
         Ok(())
     }
 
-    pub(super) fn stop_tob_haze(&mut self) {
-        if let Some(handle) = self.tob_backdrop.haze.take() {
+    pub(super) fn stop_tob_background_wave(&mut self) {
+        if let Some(handle) = self.tob_backdrop.wave.take() {
             self.effects.stop(handle, &mut self.graphics);
         }
     }
