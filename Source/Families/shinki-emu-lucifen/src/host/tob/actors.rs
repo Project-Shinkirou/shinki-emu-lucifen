@@ -27,6 +27,12 @@ pub(super) struct PreparedScene {
 
 enum PreparedPlacement {
     Position(usize, String),
+    Motion {
+        position: usize,
+        slot: usize,
+        path: String,
+        duration: u32,
+    },
     Anchor {
         slot: usize,
         edge: i32,
@@ -207,6 +213,24 @@ impl TobExecution {
         }
     }
 
+    pub(super) fn prepare_actor_motion(
+        &mut self,
+        position: usize,
+        slot: usize,
+        path: String,
+        duration: u32,
+    ) {
+        self.prepared_scene
+            .get_or_insert_with(PreparedScene::default)
+            .placement
+            .push(PreparedPlacement::Motion {
+                position,
+                slot,
+                path,
+                duration,
+            });
+    }
+
     pub(super) fn apply_prepared_scene(&mut self, host: &mut Host) -> io::Result<()> {
         let Some(mut scene) = self.prepared_scene.take() else {
             return Ok(());
@@ -226,6 +250,14 @@ impl TobExecution {
             match placement {
                 PreparedPlacement::Position(slot, path) => {
                     host.place_prepared_actor(slot, &path)?
+                }
+                PreparedPlacement::Motion {
+                    position,
+                    slot,
+                    path,
+                    duration,
+                } => {
+                    self.move_actor(host, position, slot, &path, duration)?;
                 }
                 PreparedPlacement::Anchor {
                     slot,

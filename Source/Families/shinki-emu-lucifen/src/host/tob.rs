@@ -332,7 +332,7 @@ impl TobExecution {
                 38,
                 [
                     TobOperand::Integer(radius),
-                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
                 let radius = u32::try_from(*radius)
@@ -537,7 +537,7 @@ impl TobExecution {
             (
                 56,
                 [
-                    TobOperand::Omitted | TobOperand::Integer(0),
+                    TobOperand::Omitted | TobOperand::Integer(0 | 1),
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
@@ -850,7 +850,7 @@ impl TobExecution {
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Bytes(path),
                     duration,
-                    TobOperand::Omitted | TobOperand::Integer(0),
+                    prepared @ (TobOperand::Omitted | TobOperand::Integer(0 | 1)),
                     TobOperand::Omitted | TobOperand::Integer(0),
                     repeat @ (TobOperand::Omitted | TobOperand::Integer(1)),
                 ],
@@ -870,16 +870,20 @@ impl TobExecution {
                         );
                     }
                 };
-                if matches!(repeat, TobOperand::Integer(1)) {
-                    self.move_actor(
-                        host,
+                let path = if matches!(repeat, TobOperand::Integer(1)) {
+                    std::borrow::Cow::Owned(format!("{path} L"))
+                } else {
+                    std::borrow::Cow::Borrowed(path)
+                };
+                if matches!(prepared, TobOperand::Integer(1)) {
+                    self.prepare_actor_motion(
                         position,
                         *slot as usize,
-                        &format!("{path} L"),
+                        path.into_owned(),
                         duration,
-                    )?;
+                    );
                 } else {
-                    self.move_actor(host, position, *slot as usize, path, duration)?;
+                    self.move_actor(host, position, *slot as usize, &path, duration)?;
                 }
             }
             (
@@ -953,6 +957,9 @@ impl TobExecution {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
+            }
+            (93, [TobOperand::Omitted]) => {
+                self.transition(host, position, SceneEffect::crossfade(1000))?;
             }
             (91, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
                 let target = host.graphics.display();
@@ -1168,28 +1175,46 @@ impl TobExecution {
                 [
                     TobOperand::Integer(slot @ (0..=4)),
                     pose @ (TobOperand::Bytes(_) | TobOperand::Omitted),
-                    TobOperand::Integer(anchor @ (-1..=2))
+                    anchor @ (TobOperand::Integer(-1..=2 | 600)
                     | TobOperand::TaggedInteger {
                         tag: 2,
-                        value: anchor @ (-1..=2),
-                    },
+                        value: -1..=2,
+                    }),
                     milliseconds,
                     TobOperand::Omitted,
                 ],
             ) => {
-                let duration = match milliseconds {
-                    TobOperand::Omitted | TobOperand::Integer(0) => 300,
-                    TobOperand::Integer(ms) => u32::try_from(*ms).map_err(|_| {
-                        self.unsupported(position, "negative character dissolve duration")
-                    })?,
+                let (anchor, duration) = match (anchor, milliseconds) {
+                    (TobOperand::Integer(600), TobOperand::Omitted) => (-1, 600),
+                    (
+                        TobOperand::Integer(anchor @ (-1..=2))
+                        | TobOperand::TaggedInteger {
+                            tag: 2,
+                            value: anchor @ (-1..=2),
+                        },
+                        duration @ (TobOperand::Omitted | TobOperand::Integer(_)),
+                    ) => {
+                        let ms = match duration {
+                            TobOperand::Integer(ms) if *ms != 0 => {
+                                u32::try_from(*ms).map_err(|_| {
+                                    self.unsupported(
+                                        position,
+                                        "negative character dissolve duration",
+                                    )
+                                })?
+                            }
+                            _ => 300,
+                        };
+                        (*anchor, ms)
+                    }
                     _ => {
                         return Err(
-                            self.unsupported(position, "invalid character dissolve duration")
+                            self.unsupported(position, "invalid character dissolve parameters")
                         );
                     }
                 };
                 let slot = *slot as usize;
-                let edit = self.read_pose_edit(host, position, pose, *anchor)?;
+                let edit = self.read_pose_edit(host, position, pose, anchor)?;
                 self.discard_prepared_scene(host);
                 self.prepare_pose(host, slot, edit);
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
@@ -1368,7 +1393,7 @@ impl TobExecution {
             (
                 115,
                 [
-                    TobOperand::Integer(track),
+                    track @ (TobOperand::Integer(_) | TobOperand::Omitted),
                     fade,
                     TobOperand::Integer(repeat),
                 ],
@@ -1379,7 +1404,12 @@ impl TobExecution {
                         .map_err(|_| self.unsupported(position, "negative music fade"))?,
                     _ => return Err(self.unsupported(position, "music fade operand")),
                 };
-                play_cue_music(host, *track, duration, *repeat != 0)?;
+                play_cue_music(
+                    host,
+                    effect_parameter(track).unwrap_or(0),
+                    duration,
+                    *repeat != 0,
+                )?;
             }
             (116, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
                 self.wait = Some(WaitFor::MusicFade);
@@ -1388,6 +1418,12 @@ impl TobExecution {
             (118, [TobOperand::Bytes(path), slot, TobOperand::Omitted, repeat]) => {
                 let slot = match slot {
                     TobOperand::Omitted => 0,
+                    TobOperand::Integer(-1) => {
+                        let channels = host.channels.lock().unwrap();
+                        (1..=3)
+                            .find(|slot| !channels.playing(FIRST_SCENARIO_EFFECT_CHANNEL + slot))
+                            .unwrap_or(1)
+                    }
                     TobOperand::Integer(value) if (0..=3).contains(value) => *value,
                     _ => return Err(self.unsupported(position, "sound effect slot")),
                 };
@@ -1443,6 +1479,12 @@ impl TobExecution {
                     .lock()
                     .unwrap()
                     .stop(FIRST_SCENARIO_EFFECT_CHANNEL + slot);
+            }
+            (121, [TobOperand::Integer(-1)]) => {
+                let mut channels = host.channels.lock().unwrap();
+                for slot in 1..=3 {
+                    channels.stop(FIRST_SCENARIO_EFFECT_CHANNEL + slot);
+                }
             }
             (
                 124,
