@@ -4,6 +4,7 @@ use shinki_emu_lucifen_formats::TobOperand;
 use std::io;
 
 const BACK_ACTOR_PRIORITY: u32 = 2005;
+const FRONT_ACTOR_PRIORITY: u32 = 2000;
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::host) struct Actor {
@@ -25,7 +26,7 @@ pub(super) struct PreparedScene {
 
 enum PreparedPlacement {
     Position(usize, String),
-    Back(usize),
+    Order { slot: usize, back: bool },
 }
 
 impl ActorEdit {
@@ -110,11 +111,11 @@ impl TobExecution {
         }
     }
 
-    pub(super) fn prepare_back_order(&mut self, slot: usize) {
+    pub(super) fn prepare_actor_order(&mut self, slot: usize, back: bool) {
         self.prepared_scene
             .get_or_insert_with(PreparedScene::default)
             .placement
-            .push(PreparedPlacement::Back(slot));
+            .push(PreparedPlacement::Order { slot, back });
     }
 
     pub(super) fn prepare_actor_position(&mut self, slot: usize, path: String) {
@@ -150,10 +151,15 @@ impl TobExecution {
                 PreparedPlacement::Position(slot, path) => {
                     host.place_prepared_actor(slot, &path)?
                 }
-                PreparedPlacement::Back(slot) => {
+                PreparedPlacement::Order { slot, back } => {
                     if let Some(texture) = host.tob_actors[slot].visible {
+                        let priority = if back {
+                            BACK_ACTOR_PRIORITY
+                        } else {
+                            FRONT_ACTOR_PRIORITY
+                        };
                         host.graphics
-                            .move_layer(target, texture, BACK_ACTOR_PRIORITY, false, true);
+                            .move_layer(target, texture, priority, false, back);
                     }
                 }
             }

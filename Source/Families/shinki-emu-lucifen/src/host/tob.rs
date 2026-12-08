@@ -1,5 +1,5 @@
 use super::{Host, packed_rgb};
-use crate::effects::{ParticleKind, ParticleSettings, ZoomSettings};
+use crate::effects::{HazeTiming, ParticleKind, ParticleSettings, ZoomSettings};
 use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
@@ -359,6 +359,22 @@ impl TobExecution {
                 host.tob_background_motion = (motion != 0).then_some(motion);
             }
             (
+                48,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let path = motion_path(path)
+                    .map_err(|_| self.unsupported(position, "invalid background placement path"))?;
+                host.stop_tob_background_motion();
+                crate::effects::Effects::position_background(
+                    host.graphics.display(),
+                    path,
+                    &mut host.graphics,
+                )?;
+            }
+            (
                 56,
                 [
                     TobOperand::Omitted | TobOperand::Integer(0),
@@ -371,6 +387,50 @@ impl TobExecution {
                     self.wait = Some(WaitFor::Motion(motion));
                     return Ok(Progress::Wait);
                 }
+            }
+            (
+                59,
+                [
+                    TobOperand::Integer(kind @ (1 | 2)),
+                    TobOperand::Integer(_),
+                    TobOperand::Integer(samples),
+                    TobOperand::Integer(period),
+                    TobOperand::Integer(fill_edges @ (0 | 1)),
+                    sustain,
+                    TobOperand::Integer(attack)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: attack,
+                    },
+                    TobOperand::Integer(decay)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: decay,
+                    },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let sustain = match sustain {
+                    TobOperand::Omitted => 0,
+                    TobOperand::Integer(value) => *value,
+                    _ => return Err(self.unsupported(position, "invalid background haze sustain")),
+                };
+                let [Ok(samples), Ok(period), Ok(sustain), Ok(attack), Ok(decay)] =
+                    [*samples, *period, sustain, *attack, *decay].map(u32::try_from)
+                else {
+                    return Err(self.unsupported(position, "negative background haze parameter"));
+                };
+                host.start_tob_haze(
+                    *kind,
+                    samples,
+                    HazeTiming {
+                        period,
+                        sustain,
+                        attack,
+                        decay,
+                        fill_edges: *fill_edges != 0,
+                    },
+                )?;
             }
             (
                 61,
@@ -496,14 +556,14 @@ impl TobExecution {
                     .texture_move(texture, position[0], position[1], false);
             }
             (
-                79,
+                78 | 79,
                 [
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
                     TobOperand::Omitted,
                 ],
             ) => {
-                self.prepare_back_order(*slot as usize);
+                self.prepare_actor_order(*slot as usize, command.opcode == 79);
             }
             (
                 80,

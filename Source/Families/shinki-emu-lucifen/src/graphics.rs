@@ -505,7 +505,7 @@ struct Transition {
     mode: u8,
     commit: bool,
     from: Option<Arc<Surface>>,
-    destination: Option<Arc<Surface>>,
+    composite_destination: bool,
     mask: Option<(Arc<[u8]>, i32)>,
     quake: Option<TransitionQuake>,
     displacement: [i32; 2],
@@ -2775,9 +2775,10 @@ impl Graphics {
             let (source, mut frame) = match effect.mode {
                 0 => (
                     effect.from.as_ref().unwrap().clone(),
-                    match &effect.destination {
-                        Some(scene) => scene.clone(),
-                        None => self.surface(effect.peer)?.clone(),
+                    if effect.composite_destination {
+                        self.render_scene(effect.peer, 0, 0, false)?
+                    } else {
+                        self.surface(effect.peer)?.clone()
                     },
                 ),
                 1 => (
@@ -2859,7 +2860,7 @@ impl Graphics {
         now: u32,
     ) -> io::Result<i32> {
         let peer = self.transition_sources.get(&target).copied();
-        self.start_transition(target, peer, effect, now, None)
+        self.start_transition(target, peer, effect, now, false)
     }
 
     pub(crate) fn transition_to_current_scene(
@@ -2868,8 +2869,7 @@ impl Graphics {
         effect: SceneEffect,
         now: u32,
     ) -> io::Result<i32> {
-        let destination = self.render_scene(target, 0, 0, false)?;
-        self.start_transition(target, Some(target), effect, now, Some(destination))
+        self.start_transition(target, Some(target), effect, now, true)
     }
 
     fn start_transition(
@@ -2878,7 +2878,7 @@ impl Graphics {
         peer: Option<i32>,
         effect: SceneEffect,
         now: u32,
-        destination: Option<Arc<Surface>>,
+        composite_destination: bool,
     ) -> io::Result<i32> {
         if effect.duration == 0 {
             return Ok(-2);
@@ -2932,7 +2932,7 @@ impl Graphics {
                 mode: effect.mode,
                 commit: effect.commit,
                 from,
-                destination,
+                composite_destination,
                 mask,
                 quake: effect.quake,
                 displacement: [0, 0],
@@ -4083,6 +4083,8 @@ mod tests {
         let target = graphics.display();
         let background = graphics.create(3, 1).unwrap();
         let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        graphics.fill(background, Some([0, 0, 1, 1]), blue);
         graphics.fill(background, Some([1, 0, 3, 1]), red);
         graphics.fill(target, None, [0, 0, 0, 255]);
         graphics.present_display().unwrap();
@@ -4103,9 +4105,16 @@ mod tests {
         assert!((126..=128).contains(&halfway[0]));
         assert_eq!(halfway[..4], halfway[4..]);
 
+        graphics.shift_background(target, [0, 0]);
+        graphics.update_transitions(75, &mut random);
+        graphics.present_display().unwrap();
+        let after_shift = graphics.presented().unwrap().pixels();
+        assert_eq!(after_shift[0], 0);
+        assert!((190..=192).contains(&after_shift[2]));
+
         graphics.update_transitions(100, &mut random);
         graphics.present_display().unwrap();
-        assert_eq!(graphics.presented().unwrap().pixels(), red.repeat(2));
+        assert_eq!(graphics.presented().unwrap().pixels(), [blue, red].concat());
     }
 
     #[test]

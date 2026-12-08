@@ -1,4 +1,5 @@
 use super::Host;
+use crate::effects::HazeTiming;
 use shinki_emu_lucifen_formats::TobOperand;
 use std::io;
 
@@ -10,6 +11,7 @@ pub(in crate::host) struct Backdrop {
     mirror_y: bool,
     letterbox: bool,
     blur: u32,
+    haze: Option<i32>,
 }
 
 pub(super) fn boolean_operand(operand: &TobOperand<'_>) -> Option<bool> {
@@ -31,6 +33,9 @@ impl Host {
         );
         if let Some(bitmap) = previous.source {
             self.graphics.free(bitmap);
+        }
+        if let Some(haze) = previous.haze {
+            self.effects.stop(haze, &mut self.graphics);
         }
     }
 
@@ -55,6 +60,32 @@ impl Host {
             blur,
             ..self.tob_backdrop
         })
+    }
+
+    pub(super) fn start_tob_haze(
+        &mut self,
+        kind: i32,
+        samples: u32,
+        timing: HazeTiming,
+    ) -> io::Result<()> {
+        let spec = match kind {
+            1 => "(1,0,10)",
+            2 => "(1,0,20)",
+            _ => return Err(invalid("unknown Lucifen background haze preset")),
+        };
+        if let Some(previous) = self.tob_backdrop.haze.take() {
+            self.effects.stop(previous, &mut self.graphics);
+        }
+        let handle = self.effects.start_haze(
+            self.graphics.display(),
+            spec,
+            samples,
+            timing,
+            self.timers.now(),
+            &mut self.graphics,
+        )?;
+        self.tob_backdrop.haze = (handle != 0).then_some(handle);
+        Ok(())
     }
 
     fn update_tob_backdrop(&mut self, appearance: Backdrop) -> io::Result<()> {
