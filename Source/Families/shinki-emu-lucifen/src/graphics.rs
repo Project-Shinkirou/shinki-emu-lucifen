@@ -2003,6 +2003,10 @@ impl Graphics {
         0
     }
 
+    pub(crate) fn current_texture_opacity(&self, id: i32) -> Option<u8> {
+        self.textures.get(&id).map(|texture| texture.opacity)
+    }
+
     pub fn texture_move(&mut self, id: i32, x: i32, y: i32, relative: bool) -> bool {
         let Some(texture) = self.textures.get_mut(&id) else {
             return false;

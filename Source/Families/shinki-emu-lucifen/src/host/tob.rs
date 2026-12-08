@@ -975,7 +975,16 @@ impl TobExecution {
         if motion.is_err() && actor.staged.is_some() {
             host.graphics.remove_layer(target, texture);
         }
-        actor.motion = Some(motion?).filter(|&motion| motion != 0);
+        let motion = motion.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Lucifen TOB0 scene {} character motion at {position}: {error}",
+                    self.name
+                ),
+            )
+        })?;
+        actor.motion = (motion != 0).then_some(motion);
         if actor.staged.take().is_some()
             && let Some(old) = actor.visible.replace(texture)
         {

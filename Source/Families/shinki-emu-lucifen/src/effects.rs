@@ -315,6 +315,16 @@ impl SpritePlacement {
                 b'b' | b'B' => placement.plane = 2,
                 b'i' => placement.opacity = 255,
                 b'o' => placement.opacity = 0,
+                b'O' => {
+                    placement.opacity = unsigned(&mut input)?
+                        .filter(|value| (0..=255).contains(value))
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid Lucifen sprite opacity",
+                            )
+                        })?;
+                }
                 b'l' => placement.position = [anchor_x - width / 4, anchor_y],
                 b'r' => placement.position = [anchor_x + width / 4, anchor_y],
                 b'c' => placement.position = geometry.origin,
@@ -369,7 +379,7 @@ impl SpritePlacement {
 
 struct SpriteStep {
     motion: Step,
-    fade: Option<bool>,
+    fade: Option<[u8; 2]>,
     plane: i32,
 }
 
@@ -394,6 +404,7 @@ impl SpriteMotion {
         milliseconds: u32,
         started: u32,
         mut geometry: SpriteGeometry,
+        initial_opacity: u8,
     ) -> io::Result<Self> {
         let initial = geometry.position;
         let mut steps = Vec::new();
@@ -418,8 +429,7 @@ impl SpriteMotion {
                 }
                 b'i' | b'o' => {
                     input = tail;
-                    fade = Some(token == b'i');
-                    last_opacity = if token == b'i' { 255 } else { 0 };
+                    fade = Some(if token == b'i' { [0, 255] } else { [255, 0] });
                 }
                 b'f' | b'F' | b'b' | b'B' => {
                     input = tail;
@@ -441,6 +451,17 @@ impl SpriteMotion {
                     let position = geometry.position;
                     let placement = SpritePlacement::parse(segment, geometry)?;
                     geometry.position = placement.position;
+                    let pending_fade = fade.take();
+                    let fade = if placement.opacity >= 0 {
+                        let start = u8::try_from(last_opacity).unwrap_or(initial_opacity);
+                        Some([start, placement.opacity as u8])
+                    } else {
+                        pending_fade
+                            .or_else(|| u8::try_from(last_opacity).ok().map(|value| [value; 2]))
+                    };
+                    if let Some([_, end]) = fade {
+                        last_opacity = i32::from(end);
+                    }
                     steps.push(SpriteStep {
                         motion: Step {
                             start: position,
@@ -450,13 +471,17 @@ impl SpriteMotion {
                             milliseconds: duration,
                             ease,
                         },
-                        fade: fade.take(),
+                        fade,
                         plane: std::mem::take(&mut plane),
                     });
                 }
             }
         }
         if steps.is_empty() || fade.is_some() || plane != 0 {
+            if let Some([_, end]) = fade {
+                last_opacity = i32::from(end);
+            }
+            let fade = fade.or_else(|| u8::try_from(last_opacity).ok().map(|value| [value; 2]));
             steps.push(SpriteStep {
                 motion: Step {
                     start: geometry.position,
@@ -517,10 +542,11 @@ impl SpriteMotion {
                     .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
             });
             graphics.texture_move(self.texture, x, y, false);
-            if let Some(fade_in) = step.fade {
-                let opacity = (time * 255 / step.motion.milliseconds) as u8;
-                graphics
-                    .texture_opacity(self.texture, if fade_in { opacity } else { 255 - opacity });
+            if let Some([start, end]) = step.fade {
+                let delta = i64::from(end) - i64::from(start);
+                let opacity =
+                    i64::from(start) + delta * time as i64 / step.motion.milliseconds as i64;
+                graphics.texture_opacity(self.texture, opacity as u8);
             }
             return true;
         }
@@ -555,7 +581,7 @@ fn sprite_segment_tail(mut input: &[u8]) -> io::Result<&[u8]> {
                     input = &input[1..];
                 }
             }
-            b'<' | b'>' | b'-' | b'+' | b'$' | b'%' | b'[' | b']' | b'^' | b'_' => {
+            b'<' | b'>' | b'-' | b'+' | b'$' | b'%' | b'[' | b']' | b'^' | b'_' | b'O' => {
                 input = rest;
                 unsigned(&mut input)?;
             }
@@ -1614,7 +1640,8 @@ impl Effects {
         let Some(geometry) = graphics.sprite_geometry(texture) else {
             return Ok(0);
         };
-        let motion = SpriteMotion::parse(texture, path, duration, now, geometry)?;
+        let opacity = graphics.current_texture_opacity(texture).unwrap_or(255);
+        let motion = SpriteMotion::parse(texture, path, duration, now, geometry, opacity)?;
         if duration == 0 {
             motion.finish(graphics);
             return Ok(0);
@@ -2183,6 +2210,27 @@ mod tests {
         effects.tick(150, &mut graphics, &mut random);
         assert_eq!(graphics.texture_bounds(sprite).unwrap()[0], 0);
         assert!(!effects.playing(handle));
+    }
+
+    #[test]
+    fn sprite_opacity_target_uses_current_alpha_and_survives_a_later_step() {
+        let mut graphics = Graphics::open(400, 600).unwrap();
+        let image = graphics.create(1, 1).unwrap();
+        let sprite = graphics.texture_from_surface(image, None, [0, 0]).unwrap();
+        graphics.attach_layer(graphics.display(), sprite, 0, 0, false, false);
+        graphics.texture_opacity(sprite, 180);
+        let mut effects = Effects::default();
+        let mut random = Random::seeded(0);
+        let motion = effects
+            .start_sprite(sprite, "a0 O0>4+20] 100 r", 2000, 0, &mut graphics)
+            .unwrap();
+        effects.tick(1000, &mut graphics, &mut random);
+        assert_eq!(graphics.current_texture_opacity(sprite), Some(90));
+        effects.tick(2000, &mut graphics, &mut random);
+        assert_eq!(graphics.current_texture_opacity(sprite), Some(0));
+        effects.tick(2100, &mut graphics, &mut random);
+        assert_eq!(graphics.current_texture_opacity(sprite), Some(0));
+        assert!(!effects.playing(motion));
     }
 
     #[test]
