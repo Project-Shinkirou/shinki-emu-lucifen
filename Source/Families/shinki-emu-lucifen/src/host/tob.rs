@@ -25,7 +25,7 @@ pub(super) enum Progress {
 
 enum WaitFor {
     Transition(i32),
-    CharacterMotion(i32),
+    Motion(i32),
 }
 
 pub(super) struct TobExecution {
@@ -63,7 +63,7 @@ impl TobExecution {
         if let Some(wait) = &self.wait {
             let active = match *wait {
                 WaitFor::Transition(target) => host.graphics.transition_active(target),
-                WaitFor::CharacterMotion(handle) => {
+                WaitFor::Motion(handle) => {
                     if host.skip_key(false) {
                         host.effects.stop(handle, &mut host.graphics);
                     }
@@ -209,6 +209,7 @@ impl TobExecution {
             ) => {
                 let [red, green, blue] = packed_rgb(*color as u32);
                 let display = host.graphics.display();
+                host.stop_tob_background_motion();
                 if !host
                     .graphics
                     .set_background_color(display, [red, green, blue, 255], 0)?
@@ -225,8 +226,50 @@ impl TobExecution {
                 ],
             ) => {
                 let display = host.graphics.display();
+                host.stop_tob_background_motion();
                 if !host.graphics.shift_background(display, [*x, *y]) {
                     return Err(self.unsupported(position, "background crop without a background"));
+                }
+            }
+            (
+                47,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let path = motion_path(path)
+                    .map_err(|_| self.unsupported(position, "background motion path"))?;
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "negative background motion duration")
+                })?;
+                host.stop_tob_background_motion();
+                let motion = host.effects.start_background(
+                    host.graphics.display(),
+                    path,
+                    duration,
+                    host.timers.now(),
+                    &mut host.graphics,
+                )?;
+                host.tob_background_motion = (motion != 0).then_some(motion);
+            }
+            (
+                56,
+                [
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                if let Some(motion) = host.tob_background_motion.take()
+                    && host.effects.playing(motion)
+                {
+                    self.wait = Some(WaitFor::Motion(motion));
+                    return Ok(Progress::Wait);
                 }
             }
             (
@@ -352,8 +395,7 @@ impl TobExecution {
                     TobOperand::Omitted,
                 ],
             ) => {
-                let path = path.strip_suffix(&[0]).unwrap_or(path);
-                let path = std::str::from_utf8(path)
+                let path = motion_path(path)
                     .map_err(|_| self.unsupported(position, "non-ASCII character movement"))?;
                 let duration = u32::try_from(*ms).map_err(|_| {
                     self.unsupported(position, "negative character movement duration")
@@ -366,13 +408,13 @@ impl TobExecution {
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Omitted,
                     TobOperand::Omitted,
-                    TobOperand::Integer(1),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
                 if let Some(motion) = host.tob_actors[*slot as usize].motion.take()
                     && host.effects.playing(motion)
                 {
-                    self.wait = Some(WaitFor::CharacterMotion(motion));
+                    self.wait = Some(WaitFor::Motion(motion));
                     return Ok(Progress::Wait);
                 }
             }
@@ -507,6 +549,7 @@ impl TobExecution {
         let image = host.game.assets_mut().read(&path, 64 * 1024 * 1024)?;
         let display = host.graphics.display();
         let bitmap = host.graphics.load(&image)?;
+        host.stop_tob_background_motion();
         let installed = host
             .graphics
             .set_background_image(display, bitmap, [0, 0], false);
@@ -617,6 +660,18 @@ impl TobExecution {
             ),
         )
     }
+}
+
+impl Host {
+    fn stop_tob_background_motion(&mut self) {
+        if let Some(handle) = self.tob_background_motion.take() {
+            self.effects.stop(handle, &mut self.graphics);
+        }
+    }
+}
+
+fn motion_path(path: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    std::str::from_utf8(path.strip_suffix(&[0]).unwrap_or(path))
 }
 
 fn actor_position(
