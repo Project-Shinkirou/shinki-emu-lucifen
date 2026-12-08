@@ -23,6 +23,7 @@ pub(super) enum Progress {
 enum WaitFor {
     Transition(i32),
     Motion(i32),
+    ActorMotions([Option<i32>; 5]),
     Time { start: u32, duration: u32 },
     MusicFade,
 }
@@ -69,6 +70,17 @@ impl TobExecution {
                         host.effects.stop(handle, &mut host.graphics);
                     }
                     host.effects.playing(handle)
+                }
+                WaitFor::ActorMotions(handles) => {
+                    if host.skip_key(false) {
+                        for handle in handles.into_iter().flatten() {
+                            host.effects.stop(handle, &mut host.graphics);
+                        }
+                    }
+                    handles
+                        .into_iter()
+                        .flatten()
+                        .any(|handle| host.effects.playing(handle))
                 }
                 WaitFor::Time { start, duration } => {
                     !host.skip_key(false) && host.timers.now().wrapping_sub(start) < duration
@@ -655,16 +667,25 @@ impl TobExecution {
             (
                 85,
                 [
-                    TobOperand::Integer(slot @ (0..=4)),
+                    slot @ (TobOperand::Omitted | TobOperand::Integer(0..=4)),
                     TobOperand::Omitted,
                     TobOperand::Omitted,
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
-                if let Some(motion) = host.tob_actors[*slot as usize].motion.take()
-                    && host.effects.playing(motion)
+                let handles = std::array::from_fn(|index| {
+                    if matches!(slot, TobOperand::Integer(selected) if *selected as usize != index)
+                    {
+                        return None;
+                    }
+                    host.tob_actors[index].motion.take()
+                });
+                if handles
+                    .into_iter()
+                    .flatten()
+                    .any(|handle| host.effects.playing(handle))
                 {
-                    self.wait = Some(WaitFor::Motion(motion));
+                    self.wait = Some(WaitFor::ActorMotions(handles));
                     return Ok(Progress::Wait);
                 }
             }
