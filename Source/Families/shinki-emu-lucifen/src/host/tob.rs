@@ -2,7 +2,7 @@ use super::Host;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
-const SCENARIO_VOICE_CHANNEL: i32 = 6;
+const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
 
 pub(super) enum Progress {
     Continue,
@@ -184,8 +184,10 @@ impl TobExecution {
                 return Ok(Progress::Wait);
             }
             (114, [TobOperand::Integer(0)]) => {
-                // The Later scripts prepare scenario voices on slot six.
-                host.channels.lock().unwrap().stop(SCENARIO_VOICE_CHANNEL);
+                host.channels
+                    .lock()
+                    .unwrap()
+                    .stop(FIRST_SCENARIO_EFFECT_CHANNEL);
             }
             (
                 115,
@@ -202,6 +204,25 @@ impl TobExecution {
                     _ => return Err(self.unsupported(position, "music fade operand")),
                 };
                 play_cue_music(host, *track, duration, *repeat != 0)?;
+            }
+            (118, [TobOperand::Bytes(path), slot, TobOperand::Omitted, repeat]) => {
+                let slot = match slot {
+                    TobOperand::Omitted => 0,
+                    TobOperand::Integer(value) if (0..=3).contains(value) => *value,
+                    _ => return Err(self.unsupported(position, "sound effect slot")),
+                };
+                let repeat = match repeat {
+                    TobOperand::Omitted => false,
+                    TobOperand::Integer(value) => *value != 0,
+                    _ => return Err(self.unsupported(position, "sound effect repeat operand")),
+                };
+                let path = path.strip_suffix(&[0]).unwrap_or(path);
+                let path = encoding_rs::SHIFT_JIS
+                    .decode_without_bom_handling_and_without_replacement(path)
+                    .ok_or_else(|| {
+                        self.unsupported(position, "invalid sound effect resource name")
+                    })?;
+                play_cue_effect(host, &path, FIRST_SCENARIO_EFFECT_CHANNEL + slot, repeat)?;
             }
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
@@ -258,6 +279,19 @@ fn play_cue_music(host: &mut Host, track: i32, fade_ms: u32, repeat: bool) -> io
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("Lucifen TOB0 music cue {track} has no playable track"),
+        ));
+    }
+    Ok(())
+}
+
+fn play_cue_effect(host: &mut Host, path: &str, channel: i32, repeat: bool) -> io::Result<()> {
+    let bytes = host.game.assets_mut().read(path, 64 * 1024 * 1024)?;
+    let clip = crate::sound::decode_clip(&bytes, &host.audio_control.stop);
+    let mut channels = host.channels.lock().unwrap();
+    if channels.load(channel, clip) != 0 || channels.start(channel, repeat) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Lucifen TOB0 sound effect {path} could not be played on channel {channel}"),
         ));
     }
     Ok(())

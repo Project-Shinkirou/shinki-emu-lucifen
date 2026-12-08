@@ -488,6 +488,7 @@ struct Transition {
     mode: u8,
     commit: bool,
     from: Option<Arc<Surface>>,
+    destination: Option<Arc<Surface>>,
     mask: Option<(Arc<[u8]>, i32)>,
     quake: Option<TransitionQuake>,
     displacement: [i32; 2],
@@ -2722,7 +2723,10 @@ impl Graphics {
             let (source, mut frame) = match effect.mode {
                 0 => (
                     effect.from.as_ref().unwrap().clone(),
-                    self.surface(effect.peer)?.clone(),
+                    match &effect.destination {
+                        Some(scene) => scene.clone(),
+                        None => self.surface(effect.peer)?.clone(),
+                    },
                 ),
                 1 => (
                     self.render_scene(target, 0, 0, false)?,
@@ -2803,7 +2807,7 @@ impl Graphics {
         now: u32,
     ) -> io::Result<i32> {
         let peer = self.transition_sources.get(&target).copied();
-        self.start_transition(target, peer, effect, now)
+        self.start_transition(target, peer, effect, now, None)
     }
 
     pub(crate) fn fade_from_last_frame(
@@ -2812,6 +2816,7 @@ impl Graphics {
         duration: u32,
         now: u32,
     ) -> io::Result<i32> {
+        let destination = self.render_scene(target, 0, 0, false)?;
         self.start_transition(
             target,
             Some(target),
@@ -2824,6 +2829,7 @@ impl Graphics {
                 transform: None,
             },
             now,
+            Some(destination),
         )
     }
 
@@ -2833,6 +2839,7 @@ impl Graphics {
         peer: Option<i32>,
         effect: SceneEffect,
         now: u32,
+        destination: Option<Arc<Surface>>,
     ) -> io::Result<i32> {
         if effect.duration == 0 {
             return Ok(-2);
@@ -2886,6 +2893,7 @@ impl Graphics {
                 mode: effect.mode,
                 commit: effect.commit,
                 from,
+                destination,
                 mask,
                 quake: effect.quake,
                 displacement: [0, 0],
@@ -4027,6 +4035,32 @@ mod tests {
         graphics.present_display().unwrap();
         let crop = [old[2], old[3], new[0], new[1]].concat();
         assert_eq!(graphics.presented().unwrap().pixels(), crop);
+    }
+
+    #[test]
+    fn fade_from_last_frame_blends_the_composed_background() {
+        let mut graphics = Graphics::open(2, 1).unwrap();
+        let target = graphics.display();
+        let background = graphics.create(3, 1).unwrap();
+        let red = [255, 0, 0, 255];
+        graphics.fill(background, Some([1, 0, 3, 1]), red);
+        graphics.fill(target, None, [0, 0, 0, 255]);
+        graphics.present_display().unwrap();
+        graphics
+            .set_background_image(target, background, [1, 0], false)
+            .unwrap();
+        assert_eq!(graphics.fade_from_last_frame(target, 100, 0).unwrap(), 0);
+
+        let mut random = crate::random::Random::seeded(1);
+        graphics.update_transitions(50, &mut random);
+        graphics.present_display().unwrap();
+        let halfway = graphics.presented().unwrap().pixels();
+        assert!((126..=128).contains(&halfway[0]));
+        assert_eq!(halfway[..4], halfway[4..]);
+
+        graphics.update_transitions(100, &mut random);
+        graphics.present_display().unwrap();
+        assert_eq!(graphics.presented().unwrap().pixels(), red.repeat(2));
     }
 
     #[test]
