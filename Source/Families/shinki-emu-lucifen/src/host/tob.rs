@@ -359,7 +359,9 @@ impl TobExecution {
                     TobOperand::Omitted,
                 ],
             ) => {
-                self.prepare_pose(host, position, *slot as usize, pose, *anchor)?;
+                let slot = *slot as usize;
+                let edit = self.read_pose_edit(host, position, pose, *anchor)?;
+                self.prepare_pose(host, slot, edit);
             }
             (
                 76,
@@ -513,6 +515,37 @@ impl TobExecution {
                 )?;
                 self.wait = Some(WaitFor::Transition(host.graphics.display()));
                 return Ok(Progress::Wait);
+            }
+            (
+                102,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    pose @ (TobOperand::Bytes(_) | TobOperand::Omitted),
+                    TobOperand::Integer(anchor @ (-1..=2))
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: anchor @ (-1..=2),
+                    },
+                    milliseconds,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let duration = match milliseconds {
+                    TobOperand::Omitted | TobOperand::Integer(0) => 300,
+                    TobOperand::Integer(ms) => u32::try_from(*ms).map_err(|_| {
+                        self.unsupported(position, "negative character dissolve duration")
+                    })?,
+                    _ => {
+                        return Err(
+                            self.unsupported(position, "invalid character dissolve duration")
+                        );
+                    }
+                };
+                let slot = *slot as usize;
+                let edit = self.read_pose_edit(host, position, pose, *anchor)?;
+                self.discard_prepared_scene(host);
+                self.prepare_pose(host, slot, edit);
+                self.transition(host, position, duration, None)?;
             }
             (114, [TobOperand::Integer(0)]) => {
                 host.channels

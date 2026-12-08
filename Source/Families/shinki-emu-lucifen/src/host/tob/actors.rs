@@ -11,7 +11,7 @@ pub(in crate::host) struct Actor {
     pub(super) motion: Option<i32>,
 }
 
-enum ActorEdit {
+pub(super) enum ActorEdit {
     Pose { bitmap: i32, anchor: i32 },
     Hide,
 }
@@ -65,9 +65,12 @@ impl TobExecution {
     ) -> io::Result<()> {
         let bitmap = self.load_pose(host, position, pose)?;
         let (x, y) = host.graphics.surface(bitmap)?.origin;
-        let texture =
-            host.graphics
-                .texture_from_surface(bitmap, None, [i32::from(x), i32::from(y)]);
+        let origin = [i32::from(x), i32::from(y)];
+        let position = host.tob_actors[slot]
+            .visible
+            .and_then(|texture| host.graphics.sprite_geometry(texture))
+            .map_or(origin, |geometry| preserve_actor_offset(origin, geometry));
+        let texture = host.graphics.texture_from_surface(bitmap, None, position);
         host.graphics.free(bitmap);
         if let Some(old) = host.tob_actors[slot].staged.replace(texture?) {
             host.graphics.free_texture(old);
@@ -75,29 +78,30 @@ impl TobExecution {
         Ok(())
     }
 
-    pub(super) fn prepare_pose(
-        &mut self,
+    pub(super) fn read_pose_edit(
+        &self,
         host: &mut Host,
         position: usize,
-        slot: usize,
         pose: &TobOperand<'_>,
         anchor: i32,
-    ) -> io::Result<()> {
-        let edit = match pose {
+    ) -> io::Result<ActorEdit> {
+        Ok(match pose {
             TobOperand::Bytes(pose) => ActorEdit::Pose {
                 bitmap: self.load_pose(host, position, pose)?,
                 anchor,
             },
             TobOperand::Omitted => ActorEdit::Hide,
             _ => return Err(self.unsupported(position, "invalid prepared pose")),
-        };
+        })
+    }
+
+    pub(super) fn prepare_pose(&mut self, host: &mut Host, slot: usize, edit: ActorEdit) {
         let scene = self
             .prepared_scene
             .get_or_insert_with(PreparedScene::default);
         if let Some(old) = scene.actors[slot].replace(edit) {
             old.release(host);
         }
-        Ok(())
     }
 
     pub(super) fn prepare_back_order(&mut self, slot: usize) {
@@ -168,11 +172,7 @@ impl Host {
             && let Some(previous) = self.graphics.sprite_geometry(texture)
         {
             if anchor == -1 {
-                position = std::array::from_fn(|axis| {
-                    origin[axis].saturating_add(
-                        previous.position[axis].saturating_sub(previous.origin[axis]),
-                    )
-                });
+                position = preserve_actor_offset(origin, previous);
             }
             if self
                 .graphics
@@ -204,4 +204,10 @@ impl Host {
         }
         Ok(())
     }
+}
+
+fn preserve_actor_offset(origin: [i32; 2], previous: crate::graphics::SpriteGeometry) -> [i32; 2] {
+    std::array::from_fn(|axis| {
+        origin[axis].saturating_add(previous.position[axis].saturating_sub(previous.origin[axis]))
+    })
 }
