@@ -28,6 +28,8 @@ pub struct Host {
     tob_execution: Option<tob::TobExecution>,
     tob_paper_effect: Option<i32>,
     tob_actors: [tob::Actor; 5],
+    tob_message: Option<tob::MessageWindow>,
+    tob_read_lines: BTreeMap<String, std::collections::BTreeSet<u32>>,
     graphics: Graphics,
     menu: crate::menu::Menu,
     animations: crate::animation::Animations,
@@ -119,6 +121,8 @@ impl Host {
             tob_execution: None,
             tob_paper_effect: None,
             tob_actors: [tob::Actor::default(); 5],
+            tob_message: None,
+            tob_read_lines: BTreeMap::new(),
             graphics: Graphics::open(system.width, system.height)?,
             menu: crate::menu::Menu::default(),
             animations: crate::animation::Animations::default(),
@@ -352,9 +356,7 @@ impl Host {
         {
             self.graphics.show_movie_frame(frame, movie.rect);
         }
-        let confirm = self.input.action(4, true) != 0
-            || self.input.action(19, true) != 0
-            || self.input.mouse(0, true);
+        let confirm = self.message_confirm();
         let skip = self.skip_key(false);
         let skip_read_only = self.application_options.get(4, 1).unwrap_or(0) != 0;
         for (handle, text) in
@@ -3827,17 +3829,35 @@ impl Host {
         keys.into_iter().any(|key| self.input.key(key, edge))
     }
 
+    fn message_confirm(&self) -> bool {
+        self.input.action(4, true) != 0
+            || self.input.action(19, true) != 0
+            || self.input.mouse(0, true)
+    }
+
     fn show_message_window(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
         let handle = self.arg(call, 0)?.integer()?;
+        let paced = call.function == 762;
+        let advance_held = paced
+            && self.menu.is_message_window(handle)
+            && self.dialogue.packet.is_some()
+            && self.arg(call, 1)?.integer()? != 0;
+        self.display_message_window(handle, paced, advance_held)
+    }
+
+    fn display_message_window(
+        &mut self,
+        handle: i32,
+        paced: bool,
+        advance_held: bool,
+    ) -> io::Result<Option<i32>> {
         if !self.menu.is_message_window(handle) {
             return Ok(Some(-1));
         }
         let Some(packet) = &self.dialogue.packet else {
             return Ok(Some(1));
         };
-        let paced = call.function == 762;
-        let advance_read = paced
-            && self.arg(call, 1)?.integer()? != 0
+        let advance_read = advance_held
             && packet.previously_seen
             && self.application_options.get(1, 4).unwrap_or(0) != 0
             && (self.input.action(4, false) != 0
@@ -4080,17 +4100,21 @@ impl Host {
                 return Ok(None);
             }
             let name = self.resource_name(call, index)?;
-            let bytes = self.game.assets_mut().read(&name, 64 * 1024 * 1024)?;
-            let id = self.graphics.load(&bytes)?;
-            let image = self.graphics.surface(id)?.clone();
-            self.graphics.free(id);
-            Ok::<_, io::Error>(Some(image))
+            self.load_scroll_bitmap(&name).map(Some)
         };
         Ok(crate::menu::ScrollSkin {
             base: load(first)?,
             primary_mask: load(first + 1)?,
             secondary_mask: load(first + 2)?,
         })
+    }
+
+    fn load_scroll_bitmap(&mut self, name: &str) -> io::Result<Arc<crate::Surface>> {
+        let bytes = self.game.assets_mut().read(name, 64 * 1024 * 1024)?;
+        let id = self.graphics.load(&bytes)?;
+        let image = self.graphics.surface(id)?.clone();
+        self.graphics.free(id);
+        Ok(image)
     }
 
     fn open_image_button(&mut self, call: NativeCall) -> io::Result<i32> {
@@ -4570,12 +4594,32 @@ impl Host {
     }
 
     fn prepare_voice(&mut self, call: NativeCall) -> io::Result<i32> {
+        if self.voices.is_none() {
+            return Ok(-5);
+        }
+        let channel = self.arg(call, 0)?.integer()?;
+        let name = self.game.vm().text(self.arg(call, 1)?.address()?)?;
+        let index = self.prepare_voice_clip(channel, &name)?;
+        if channel < 0 || index < 0 {
+            return Ok(index);
+        }
+        let count = self.arg(call, 2)?.integer()?;
+        if count > 0 {
+            for position in 0..count.min(4096) {
+                if self.arg(call, position as usize + 3)?.integer()? == index {
+                    return Ok(position);
+                }
+            }
+            return Ok(-1);
+        }
+        Ok(index)
+    }
+
+    fn prepare_voice_clip(&mut self, channel: i32, name: &[u8]) -> io::Result<i32> {
         let Some(voices) = &self.voices else {
             return Ok(-5);
         };
-        let channel = self.arg(call, 0)?.integer()?;
-        let name = self.game.vm().text(self.arg(call, 1)?.address()?)?;
-        let Some((index, group)) = voices.lookup(&name) else {
+        let Some((index, group)) = voices.lookup(name) else {
             return Ok(-3);
         };
         if channel < 0 {
@@ -4592,7 +4636,7 @@ impl Host {
             return Ok(-2);
         }
         let gain = voice.gain;
-        let (clip, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&name);
+        let (clip, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(name);
         let (extension, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&voices.extension);
         let path = format!("voice/{clip}.{extension}");
         let bytes = match self.game.assets_mut().read(&path, 64 * 1024 * 1024) {
@@ -4605,17 +4649,7 @@ impl Host {
             return Ok(-4);
         }
         self.channels.lock().unwrap().volume(channel, -1, gain);
-        let count = self.arg(call, 2)?.integer()?;
-        if count > 0 {
-            for position in 0..count.min(4096) {
-                if self.arg(call, position as usize + 3)?.integer()? == index as i32 {
-                    return Ok(position);
-                }
-            }
-            Ok(-1)
-        } else {
-            Ok(index as i32)
-        }
+        Ok(index as i32)
     }
 
     fn format_text(&self, call: NativeCall, format_index: usize) -> io::Result<Vec<u8>> {

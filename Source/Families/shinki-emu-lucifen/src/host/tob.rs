@@ -4,6 +4,9 @@ use crate::graphics::TransitionTransform;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
+mod message;
+pub(super) use message::MessageWindow;
+
 const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
 
 #[derive(Clone, Copy, Default)]
@@ -26,6 +29,8 @@ pub(super) struct TobExecution {
     offset: usize,
     pending_transition: Option<(u32, Option<TransitionTransform>)>,
     transitioning: Option<i32>,
+    line: message::Draft,
+    line_stage: Option<message::LineStage>,
 }
 
 impl TobExecution {
@@ -38,10 +43,15 @@ impl TobExecution {
             offset: 0,
             pending_transition: None,
             transitioning: None,
+            line: message::Draft::default(),
+            line_stage: None,
         }
     }
 
     pub(super) fn advance(&mut self, host: &mut Host) -> io::Result<Progress> {
+        if self.poll_line(host)? {
+            return Ok(Progress::Wait);
+        }
         if let Some(target) = self.transitioning {
             if host.graphics.transition_active(target) {
                 return Ok(Progress::Wait);
@@ -61,7 +71,12 @@ impl TobExecution {
                     .start_tob_statement(TobProgram::statement(metadata, program))?;
                 return Ok(Progress::Continue);
             }
-            TobRecordKind::Text(_) => return Err(self.unsupported(position, "dialogue text")),
+            TobRecordKind::Text(text) => {
+                if self.line.text.replace(text.to_vec()).is_some() {
+                    return Err(self.unsupported(position, "consecutive dialogue text records"));
+                }
+                return Ok(Progress::Continue);
+            }
         };
         let operands = command.operands()?;
         let condition = match command.qualifier {
@@ -104,6 +119,21 @@ impl TobExecution {
                 *self = host.load_tob_scene(&name)?;
             }
             (9, [TobOperand::Omitted, TobOperand::Omitted]) => return Ok(Progress::End),
+            (12, [TobOperand::Integer(id)]) => {
+                let id = u32::try_from(*id)
+                    .map_err(|_| self.unsupported(position, "negative line number"))?;
+                if self.line.text.is_none() {
+                    return Err(self.unsupported(position, "line number without dialogue text"));
+                }
+                self.line_stage = Some(message::LineStage::Numbered(id));
+            }
+            (16, []) => {
+                let Some(message::LineStage::Numbered(id)) = self.line_stage else {
+                    return Err(self.unsupported(position, "dialogue wait without a line number"));
+                };
+                self.line_stage = Some(message::LineStage::Starting(id));
+                return Ok(Progress::Wait);
+            }
             (4, [TobOperand::Embedded { first, second }])
                 if matches!(command.qualifier, TobQualifier::None) =>
             {
@@ -118,6 +148,12 @@ impl TobExecution {
                 let limit = host.encoded_prefix_length(caption, host.slot_chapter.len() - 1);
                 host.slot_chapter.fill(0);
                 host.slot_chapter[..limit].copy_from_slice(&caption[..limit]);
+            }
+            (24, [speaker, voice]) => {
+                self.line.speaker = message::optional_string(speaker)
+                    .ok_or_else(|| self.unsupported(position, "invalid speaker operand"))?;
+                self.line.voice = message::optional_string(voice)
+                    .ok_or_else(|| self.unsupported(position, "invalid voice operand"))?;
             }
             (
                 34,
