@@ -30,13 +30,12 @@ jobs:
         (github.event.repository.private || github.ref_protected)) ||
        (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created &&
         inputs.version == github.ref_name))
-    runs-on: ${{ fromJSON('["self-hosted","Windows","X64","shinki-ohos"]') }}
+    runs-on: windows-2025
     timeout-minutes: 180
     env:
-      COREKIT_REV: e5713e8f049ee4e453c0940c3a6873f3ba7f219f
+      COREKIT_REV: 60090e65f35d6975492a62da9c08b920b95546c5
       CORE_KIND: lucifen
       CORE_VERSION: ${{ inputs.version }}
-      OHOS_SDK_NATIVE: ${{ vars.OHOS_SDK_NATIVE }}
       RUSTUP_TOOLCHAIN: '1.99.1'
     steps:
       - uses: actions/checkout@v7
@@ -47,15 +46,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Project-Shinkirou/ShinkiEMU-CoreKit
-          ref: e5713e8f049ee4e453c0940c3a6873f3ba7f219f
+          ref: 60090e65f35d6975492a62da9c08b920b95546c5
           path: CoreKit
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU
+          ref: 4fca23827d6671c144ec3029bc38f2e5774e50d8
+          path: manager-ci
+          sparse-checkout: .github/scripts/setup-ohos.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Set up the pinned HarmonyOS command-line SDK
+        shell: pwsh
+        run: ./manager-ci/.github/scripts/setup-ohos.ps1
       - name: Verify toolchain and link the owning core
         shell: pwsh
         run: |
@@ -63,7 +73,8 @@ jobs:
           if ($env:COREKIT_REV -cnotmatch '^[0-9a-f]{40}$') { throw 'CoreKit requires an exact SHA' }
           if ((git -C producer rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Wrong producer checkout' }
           if ((git -C CoreKit rev-parse HEAD).Trim() -cne $env:COREKIT_REV) { throw 'Wrong CoreKit checkout' }
-          if (-not $env:OHOS_SDK_NATIVE) { throw 'Configure OHOS_SDK_NATIVE on the DevEco runner' }
+          if (-not $env:OHOS_SDK_NATIVE) { throw 'The pinned SDK setup did not provide OHOS_SDK_NATIVE' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
           $tools = Join-Path $env:RUNNER_TEMP "shinki-ohos-tools-$env:GITHUB_RUN_ID"
           $out = Join-Path $env:RUNNER_TEMP "shinki-ohos-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"

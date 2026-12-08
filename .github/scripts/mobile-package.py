@@ -19,8 +19,9 @@ def package(args):
     from verify_core_asset import verify_signed_input, verify_standalone
 
     target, plugin = args.target, args.plugin_id
-    verify_signed_input(args.stage, plugin, target)
-    payload = args.stage / target / plugin
+    stage = args.stage.resolve()
+    verify_signed_input(stage, plugin, target)
+    payload = stage / target / plugin
     manifest = json_doc(payload / "core.json")
     origin = json_doc(payload / "origin.json")
     require(manifest["schema"] == SCHEMA_V2 and "identity" not in manifest,

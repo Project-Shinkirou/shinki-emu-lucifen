@@ -62,7 +62,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: e5713e8f049ee4e453c0940c3a6873f3ba7f219f
+      COREKIT_REF: 60090e65f35d6975492a62da9c08b920b95546c5
       FFMPEG_PROVIDER_REF: 13db5b7b17620d52ae85427fbc5a20f45bc65213
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
@@ -321,7 +321,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       MODE: signed-input
-      COREKIT_REV: e5713e8f049ee4e453c0940c3a6873f3ba7f219f
+      COREKIT_REV: 60090e65f35d6975492a62da9c08b920b95546c5
       CORE_REPO: https://github.com/${{ github.repository }}
       PLUGIN_ID: shinki.emu.lucifen
       PRODUCER: shinki-emu-lucifen
@@ -431,7 +431,7 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 45
     env:
-      COREKIT_REV: e5713e8f049ee4e453c0940c3a6873f3ba7f219f
+      COREKIT_REV: 60090e65f35d6975492a62da9c08b920b95546c5
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
       CORE_TARGETS: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
