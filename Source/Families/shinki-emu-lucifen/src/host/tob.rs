@@ -437,28 +437,33 @@ impl TobExecution {
             (
                 61,
                 [
-                    TobOperand::Integer(0),
+                    TobOperand::Integer(kind @ (0..=2)),
                     TobOperand::Integer(count)
                     | TobOperand::TaggedInteger {
                         tag: 2,
                         value: count,
                     },
-                    TobOperand::Integer(primary @ (0 | 1)),
+                    primary @ (TobOperand::Omitted | TobOperand::Integer(0 | 1)),
                     TobOperand::Integer(prefill @ (0 | 1))
                     | TobOperand::TaggedInteger {
                         tag: 2,
                         value: prefill @ (0 | 1),
                     },
                     overlay,
-                    TobOperand::Omitted,
+                    TobOperand::Omitted | TobOperand::Integer(1),
                 ],
             ) => {
+                let kind = match kind {
+                    0 => ParticleKind::Paper,
+                    1 => ParticleKind::Light,
+                    _ => ParticleKind::Snow,
+                };
                 let count = usize::try_from(*count)
-                    .map_err(|_| self.unsupported(position, "negative paper particle count"))?;
+                    .map_err(|_| self.unsupported(position, "negative particle count"))?;
                 let overlay = match overlay {
                     TobOperand::Omitted | TobOperand::Integer(0) => false,
                     TobOperand::Integer(1) => true,
-                    _ => return Err(self.unsupported(position, "paper overlay operand")),
+                    _ => return Err(self.unsupported(position, "particle overlay operand")),
                 };
                 let effect = if count == 0 {
                     None
@@ -466,16 +471,16 @@ impl TobExecution {
                     Some(host.start_scene_particles(
                         host.graphics.display(),
                         ParticleSettings {
-                            kind: ParticleKind::Paper,
+                            kind,
                             count,
                             priority: 100,
                             priority_step: 1993,
                             prefill: *prefill != 0,
-                            visible: [*primary != 0, overlay],
+                            visible: [matches!(primary, TobOperand::Integer(1)), overlay],
                         },
                     )?)
                 };
-                if let Some(old) = std::mem::replace(&mut host.tob_paper_effect, effect) {
+                if let Some(old) = std::mem::replace(&mut host.tob_particle_effect, effect) {
                     host.effects.stop(old, &mut host.graphics);
                 }
             }
@@ -490,7 +495,7 @@ impl TobExecution {
                 // The matching sibling scene invokes native 208 to clear
                 // its retained task handle after the background transition.
                 host.stop_tob_haze();
-                if let Some(handle) = host.tob_paper_effect.take() {
+                if let Some(handle) = host.tob_particle_effect.take() {
                     host.effects.stop(handle, &mut host.graphics);
                 }
             }

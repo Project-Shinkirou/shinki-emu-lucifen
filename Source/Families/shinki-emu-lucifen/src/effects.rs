@@ -1064,6 +1064,7 @@ pub(crate) struct ParticleSettings {
 pub(crate) enum ParticleKind {
     Light,
     Paper,
+    Snow,
 }
 
 impl ParticleKind {
@@ -1071,6 +1072,7 @@ impl ParticleKind {
         match self {
             Self::Light => 3,
             Self::Paper => 8,
+            Self::Snow => 5,
         }
     }
 
@@ -1078,6 +1080,7 @@ impl ParticleKind {
         match self {
             Self::Light => format!("sys/gr_lt{index}.elg"),
             Self::Paper => format!("sys/paper_{index}.elg"),
+            Self::Snow => format!("sys/snow_{index}.elg"),
         }
     }
 
@@ -1085,6 +1088,7 @@ impl ParticleKind {
         match self {
             Self::Light => 5,
             Self::Paper => 24,
+            Self::Snow => 1,
         }
     }
 
@@ -1109,6 +1113,15 @@ impl ParticleKind {
                     + if variant >= 4.0 { 4.3 } else { 0.0 }
                     + random_fraction(random) * 4.0,
             ],
+            Self::Snow => [0.0, 5.7 + variant * 2.4 + random_fraction(random) * 0.6],
+        }
+    }
+
+    fn drift_parameters(self) -> (f64, f64, f64, f64) {
+        match self {
+            Self::Light => (5.0, 0.5, 0.6, 0.1),
+            Self::Paper => (3.0, 0.5, 0.6, 0.1),
+            Self::Snow => (1.5, 0.2, 0.3, 0.002),
         }
     }
 }
@@ -1137,7 +1150,7 @@ impl Particle {
     fn starting_y(&self, height: f64) -> f64 {
         match self.kind {
             ParticleKind::Light => height,
-            ParticleKind::Paper => -f64::from(self.size[1]),
+            ParticleKind::Paper | ParticleKind::Snow => -f64::from(self.size[1]),
         }
     }
 
@@ -1169,19 +1182,17 @@ impl Particle {
     }
 
     fn tick(&mut self, particles: &ParticleFrame, graphics: &mut Graphics, random: &mut Random) {
+        let (max_speed, max_drift, drift_variation, spawn_chance) = self.kind.drift_parameters();
         if self.active {
             self.position[0] += self.velocity[0];
             self.position[1] += self.velocity[1];
-            let max_speed = match self.kind {
-                ParticleKind::Light => 5.0,
-                ParticleKind::Paper => 3.0,
-            };
             self.velocity[0] = (self.velocity[0] + self.drift).clamp(-max_speed, max_speed);
-            self.drift = (self.drift + (random_fraction(random) - 0.5) * 0.6).clamp(-0.5, 0.5);
+            self.drift = (self.drift + (random_fraction(random) - 0.5) * drift_variation)
+                .clamp(-max_drift, max_drift);
             let height = f64::from(particles.extent[1]);
             let outside = match self.kind {
                 ParticleKind::Light => self.position[1] < -f64::from(self.size[1]),
-                ParticleKind::Paper => self.position[1] >= height,
+                ParticleKind::Paper | ParticleKind::Snow => self.position[1] >= height,
             };
             if outside {
                 if particles.draining {
@@ -1200,7 +1211,7 @@ impl Particle {
                     self.phase = 0;
                 }
             }
-        } else if !particles.draining && random_fraction(random) < 0.1 {
+        } else if !particles.draining && random_fraction(random) < spawn_chance {
             self.spawn(particles.extent, false, random);
         }
         self.place(graphics, particles.visible);

@@ -26,7 +26,7 @@ pub(crate) use translation::Translation;
 pub struct Host {
     game: Game,
     tob_execution: Option<tob::TobExecution>,
-    tob_paper_effect: Option<i32>,
+    tob_particle_effect: Option<i32>,
     tob_background_motion: Option<i32>,
     tob_backdrop: tob::Backdrop,
     tob_actors: [tob::Actor; 5],
@@ -121,7 +121,7 @@ impl Host {
         Ok(Self {
             game,
             tob_execution: None,
-            tob_paper_effect: None,
+            tob_particle_effect: None,
             tob_background_motion: None,
             tob_backdrop: tob::Backdrop::default(),
             tob_actors: [tob::Actor::default(); 5],
@@ -1217,11 +1217,11 @@ impl Host {
                     return Ok(Some(Word::Integer(0)));
                 }
                 let effect = self.resource_name(call, 1)?;
-                if matches!(effect.as_str(), "light" | "paper") {
-                    let kind = if effect == "paper" {
-                        crate::effects::ParticleKind::Paper
-                    } else {
-                        crate::effects::ParticleKind::Light
+                if matches!(effect.as_str(), "light" | "paper" | "snow") {
+                    let kind = match effect.as_str() {
+                        "paper" => crate::effects::ParticleKind::Paper,
+                        "snow" => crate::effects::ParticleKind::Snow,
+                        _ => crate::effects::ParticleKind::Light,
                     };
                     return Ok(Some(Word::Integer(
                         self.start_particles(call, target, kind)?,
