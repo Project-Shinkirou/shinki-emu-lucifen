@@ -1409,6 +1409,23 @@ impl Graphics {
         )
     }
 
+    pub(crate) fn restore_background_pixels(&mut self, target: i32, image: Arc<Surface>) {
+        let Some(background) = self.backgrounds.get_mut(&target) else {
+            return;
+        };
+        if (background.image.width, background.image.height) != (image.width, image.height) {
+            return;
+        }
+        let source = background.source;
+        if let Some(surface) = self.surfaces.get_mut(&source) {
+            *surface = image.clone();
+        }
+        background.image = image;
+        background.transformed = None;
+        self.surface_changed(source);
+        self.invalidate_scene(target);
+    }
+
     pub(crate) fn replace_background_image(&mut self, target: i32, source: i32) -> bool {
         let Some(image) = self.surfaces.get(&source) else {
             return false;
@@ -1774,11 +1791,11 @@ impl Graphics {
     }
 
     pub(crate) fn clone_bitmap(&mut self, source: i32) -> io::Result<i32> {
-        let Some(bitmap) = self
-            .surfaces
-            .get(&source)
-            .map(|surface| (**surface).clone())
-        else {
+        self.clone_bitmap_target(BitmapTarget::Surface(source))
+    }
+
+    pub(crate) fn clone_bitmap_target(&mut self, source: BitmapTarget) -> io::Result<i32> {
+        let Some(bitmap) = self.bitmap(source).map(|surface| (**surface).clone()) else {
             return Ok(0);
         };
         let bitmap_id = self.next_surface()?;

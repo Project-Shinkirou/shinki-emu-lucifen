@@ -104,9 +104,19 @@ impl TobExecution {
 
 impl Host {
     pub(super) fn hide_tob_message(&mut self) {
+        self.set_tob_message_visible(false);
+    }
+
+    pub(super) fn set_tob_message_visible(&mut self, visible: bool) {
         if let Some(window) = self.tob_message {
-            self.graphics.show_texture(window.body, false);
-            self.graphics.show_texture(window.name, false);
+            let show_speaker = visible
+                && self
+                    .dialogue
+                    .packet
+                    .as_ref()
+                    .is_some_and(|packet| packet.speaker_part(1, self.text_encoding).is_some());
+            self.graphics.show_texture(window.body, visible);
+            self.graphics.show_texture(window.name, show_speaker);
         }
     }
 

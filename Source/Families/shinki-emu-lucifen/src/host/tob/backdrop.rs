@@ -1,7 +1,10 @@
 use super::{Host, TobExecution};
-use crate::effects::HazeTiming;
+use crate::{
+    Graphics, Surface,
+    effects::{BackgroundTransformPath, BackgroundTransformSettings, HazeTiming},
+};
 use shinki_emu_lucifen_formats::TobOperand;
-use std::io;
+use std::{io, sync::Arc};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::host) struct Backdrop {
@@ -17,6 +20,7 @@ pub(in crate::host) struct Backdrop {
 pub(super) struct Scope {
     source: Option<i32>,
     window: Option<[i32; 4]>,
+    pixels: Option<Arc<Surface>>,
 }
 
 impl TobExecution {
@@ -28,9 +32,11 @@ impl TobExecution {
         if next_scene {
             self.apply_prepared_scene(host)?;
         }
+        let target = host.graphics.display();
         self.backdrop_scopes.push(Scope {
             source: host.tob_backdrop.source,
-            window: host.graphics.background_window(host.graphics.display()),
+            window: host.graphics.background_window(target),
+            pixels: host.graphics.background_image(target),
         });
         Ok(())
     }
@@ -45,13 +51,55 @@ impl TobExecution {
             self.unsupported(position, "background scope end without a beginning")
         })?;
         host.stop_tob_background_motion();
-        if !commit
-            && scope.source == host.tob_backdrop.source
-            && let Some(window) = scope.window
-        {
-            host.graphics
-                .set_background_window(host.graphics.display(), window);
+        if !commit && scope.source == host.tob_backdrop.source {
+            let target = host.graphics.display();
+            if let Some(pixels) = scope.pixels {
+                host.graphics.restore_background_pixels(target, pixels);
+            }
+            if let Some(window) = scope.window {
+                host.graphics.set_background_window(target, window);
+            }
         }
+        Ok(())
+    }
+
+    pub(super) fn start_tob_blur_motion(
+        &self,
+        host: &mut Host,
+        position: usize,
+        path: BackgroundTransformPath,
+        duration: i32,
+        opacity: i32,
+        ease: &TobOperand<'_>,
+    ) -> io::Result<()> {
+        let duration = u32::try_from(duration)
+            .map_err(|_| self.unsupported(position, "invalid motion blur duration"))?;
+        let opacity = u8::try_from(opacity)
+            .map_err(|_| self.unsupported(position, "invalid motion blur opacity"))?;
+        let ease = match ease {
+            TobOperand::Omitted => 0.0,
+            TobOperand::Bytes(value) => super::effect_decimal(value)
+                .ok_or_else(|| self.unsupported(position, "invalid motion blur easing"))?,
+            _ => return Err(self.unsupported(position, "invalid motion blur easing operand")),
+        };
+        host.stop_tob_background_motion();
+        let motion = host.effects.start_background_transform(
+            host.graphics.display(),
+            BackgroundTransformSettings {
+                path,
+                bitmap: None,
+                duration,
+                opacity,
+                sampling: 0,
+                flip: [false; 2],
+                ease,
+                in_place: true,
+                remove_on_finish: true,
+            },
+            host.timers.now(),
+            &mut host.graphics,
+        )?;
+        host.tob_background_motion = (motion != 0).then_some(motion);
         Ok(())
     }
 }
@@ -61,6 +109,24 @@ pub(super) fn boolean_operand(operand: &TobOperand<'_>) -> Option<bool> {
         TobOperand::Omitted | TobOperand::Integer(0) => Some(false),
         TobOperand::Integer(1) => Some(true),
         _ => None,
+    }
+}
+
+pub(super) fn apply_bitmap_tone(graphics: &mut Graphics, bitmap: i32, tone: i32) {
+    if matches!(tone, 1 | 2) {
+        graphics.grayscale_bitmap(bitmap, None);
+    }
+    match tone {
+        2 => {
+            graphics.adjust_bitmap_colors(bitmap, None, [152, 128, 107], [24, 0, -4]);
+        }
+        3 => {
+            graphics.invert_bitmap_colors(bitmap, None, 0);
+        }
+        4 => {
+            graphics.set_bitmap_brightness(bitmap, 150, None);
+        }
+        _ => {}
     }
 }
 
@@ -148,22 +214,7 @@ impl Host {
         }
         // The sibling's background routine works from the original bitmap for
         // each new filter, then applies tone, blur, matte and mirrors in order.
-        if matches!(appearance.tone, 1 | 2) {
-            self.graphics.grayscale_bitmap(bitmap, None);
-        }
-        match appearance.tone {
-            2 => {
-                self.graphics
-                    .adjust_bitmap_colors(bitmap, None, [152, 128, 107], [24, 0, -4]);
-            }
-            3 => {
-                self.graphics.invert_bitmap_colors(bitmap, None, 0);
-            }
-            4 => {
-                self.graphics.set_bitmap_brightness(bitmap, 150, None);
-            }
-            _ => {}
-        }
+        apply_bitmap_tone(&mut self.graphics, bitmap, appearance.tone);
         if appearance.blur != 0 {
             self.graphics
                 .blur_bitmap(bitmap, [appearance.blur; 2], None, false);

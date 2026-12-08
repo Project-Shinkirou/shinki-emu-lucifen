@@ -1,5 +1,8 @@
 use super::{Host, packed_rgb};
-use crate::effects::{HazeTiming, ParticleKind, ParticleSettings, QuakeSettings, ZoomSettings};
+use crate::effects::{
+    BackgroundTransformPath, HazeTiming, ParticleKind, ParticleSettings, QuakeSettings,
+    ZoomSettings,
+};
 use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
@@ -424,6 +427,63 @@ impl TobExecution {
                 host.tob_background_motion = (motion != 0).then_some(motion);
             }
             (
+                49,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    from_scale,
+                    from_rotation,
+                    to_scale,
+                    to_rotation,
+                    TobOperand::Integer(duration),
+                    TobOperand::Integer(opacity),
+                    ease,
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                ],
+            ) => {
+                let [Some(from_scale), Some(to_scale)] =
+                    [from_scale, to_scale].map(|value| decimal_operand(value, 1.0))
+                else {
+                    return Err(self.unsupported(position, "invalid centered motion blur scale"));
+                };
+                let [Some(from_turns), Some(to_turns)] = [from_rotation, to_rotation]
+                    .map(|value| decimal_operand(value, 0.0).map(|value| (value * -512.0).trunc()))
+                else {
+                    return Err(self.unsupported(position, "invalid centered motion blur rotation"));
+                };
+                let path = BackgroundTransformPath::Centered {
+                    center: [*x, *y],
+                    scale: [from_scale, to_scale],
+                    turns: [from_turns, to_turns],
+                };
+                self.start_tob_blur_motion(host, position, path, *duration, *opacity, ease)?;
+            }
+            (
+                50,
+                [
+                    TobOperand::Bytes(path),
+                    smooth,
+                    TobOperand::Integer(duration),
+                    TobOperand::Integer(opacity)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: opacity,
+                    },
+                    ease,
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                    TobOperand::Omitted | TobOperand::Integer(0),
+                ],
+            ) => {
+                let path = motion_path(path)
+                    .map_err(|_| self.unsupported(position, "invalid motion blur path"))?;
+                let smooth = plane_flag(smooth).ok_or_else(|| {
+                    self.unsupported(position, "invalid motion blur interpolation")
+                })?;
+                let path = BackgroundTransformPath::parse(path, smooth)?;
+                self.start_tob_blur_motion(host, position, path, *duration, *opacity, ease)?;
+            }
+            (
                 48,
                 [
                     TobOperand::Bytes(path),
@@ -567,6 +627,9 @@ impl TobExecution {
                     host.effects.stop(handle, &mut host.graphics);
                 }
             }
+            (71, [TobOperand::Integer(visible @ (0 | 1))]) => {
+                host.set_tob_message_visible(*visible != 0);
+            }
             (
                 73,
                 [
@@ -600,6 +663,21 @@ impl TobExecution {
                 let slot = *slot as usize;
                 let edit = self.read_pose_edit(host, position, pose, *anchor)?;
                 self.prepare_pose(host, slot, edit);
+            }
+            (
+                74,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Integer(tone @ (1..=3)),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    prepared,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let prepared = plane_flag(prepared)
+                    .ok_or_else(|| self.unsupported(position, "invalid actor tone target"))?;
+                self.tone_actor(host, position, *slot as usize, *tone, prepared)?;
             }
             (
                 76,
@@ -884,7 +962,8 @@ impl TobExecution {
                 111,
                 [
                     duration,
-                    TobOperand::TaggedInteger {
+                    TobOperand::Integer(color)
+                    | TobOperand::TaggedInteger {
                         tag: 2,
                         value: color,
                     },
@@ -1415,6 +1494,14 @@ fn effect_decimal(value: &[u8]) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|number| number.is_finite())
+}
+
+fn decimal_operand(operand: &TobOperand<'_>, default: f64) -> Option<f64> {
+    match operand {
+        TobOperand::Omitted => Some(default),
+        TobOperand::Bytes(value) => effect_decimal(value),
+        _ => None,
+    }
 }
 
 fn effect_parameter(operand: &TobOperand<'_>) -> Option<i32> {
