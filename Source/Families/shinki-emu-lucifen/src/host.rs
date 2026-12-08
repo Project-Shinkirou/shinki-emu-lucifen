@@ -920,17 +920,23 @@ impl Host {
             }
             56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
                 let selector = self.arg(call, 0)?.integer()?;
-                if selector != 8 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!("unsupported Lucifen system control selector {selector}"),
-                    ));
+                match selector {
+                    8 => {
+                        // The unlock script resets presentation state before its prompt.
+                        self.graphics.hide_dialog_frame();
+                        self.input.next_tick();
+                        0
+                    }
+                    // The eyecatch script supplies its own dissolve when this query
+                    // reports that no system-controlled transition is in progress.
+                    9 if self.arg(call, 1)? == Word::Integer(3) => 0,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            format!("unsupported Lucifen system control selector {selector}"),
+                        ));
+                    }
                 }
-                // The unlock script resets presentation state before opening
-                // its next system prompt.
-                self.graphics.hide_dialog_frame();
-                self.input.next_tick();
-                0
             }
             57..=63 => return self.string_call(call).map(Some),
             67 => (self.effect_number(call, 0)? as f32).to_bits() as i32,
