@@ -193,6 +193,7 @@ pub(crate) struct ScrollTextLayout {
     pub(crate) flow: [i32; 6],
     pub(crate) padding: [i32; 4],
     pub(crate) overhang: [i32; 4],
+    pub(crate) font_size: Option<u16>,
 }
 
 struct Hotspot {
@@ -770,6 +771,7 @@ impl Menu {
                         flow: [0; 6],
                         padding: [8; 4],
                         overhang: [2; 4],
+                        font_size: None,
                     },
                     is_backlog: setup.is_backlog,
                     text: String::new(),
@@ -1106,6 +1108,14 @@ impl Menu {
             return false;
         };
         control.text_layout.flow = flow;
+        true
+    }
+
+    pub(crate) fn set_scroll_font_size(&mut self, handle: i32, size: Option<u16>) -> bool {
+        let Some(control) = self.scroll_controls.get_mut(&handle) else {
+            return false;
+        };
+        control.text_layout.font_size = size;
         true
     }
 

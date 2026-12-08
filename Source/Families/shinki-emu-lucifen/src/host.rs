@@ -4006,6 +4006,9 @@ impl Host {
         let Some(mut font) = self.fonts.get(&font).cloned() else {
             return Ok(-1);
         };
+        if let Some(size) = settings.font_size {
+            font.size = size;
+        }
         if self.text.is_none() {
             self.text = Some(Text::open(self.text_encoding == encoding_rs::GBK)?);
         }

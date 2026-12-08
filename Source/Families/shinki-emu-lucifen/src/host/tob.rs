@@ -1,6 +1,6 @@
 use super::{Host, packed_rgb};
-use crate::effects::{ParticleKind, ParticleSettings};
-use crate::graphics::{BitmapTarget, TransitionTransform};
+use crate::effects::{ParticleKind, ParticleSettings, ZoomSettings};
+use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
@@ -208,6 +208,19 @@ impl TobExecution {
                     .ok_or_else(|| self.unsupported(position, "invalid voice operand"))?;
             }
             (
+                27,
+                [
+                    TobOperand::Integer(size),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let size = u16::try_from(*size)
+                    .map_err(|_| self.unsupported(position, "invalid dialogue font size"))?;
+                self.line.font_size = (size != 0).then_some(size);
+            }
+            (
                 34,
                 [
                     TobOperand::Bytes(path),
@@ -275,6 +288,38 @@ impl TobExecution {
                 if !host.graphics.shift_background(display, [*x, *y]) {
                     return Err(self.unsupported(position, "background crop without a background"));
                 }
+            }
+            (
+                45,
+                [
+                    TobOperand::Bytes(scale),
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let scale = motion_path(scale)
+                    .ok()
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .ok_or_else(|| self.unsupported(position, "invalid background zoom scale"))?;
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative background zoom duration"))?;
+                host.stop_tob_background_motion();
+                let motion = host.effects.start_zoom(
+                    host.graphics.display(),
+                    ZoomSettings {
+                        center: [*x, *y],
+                        scale,
+                        ease: 0.0,
+                        duration,
+                    },
+                    host.timers.now(),
+                    &mut host.graphics,
+                )?;
+                host.tob_background_motion = (motion != 0).then_some(motion);
             }
             (
                 47,
@@ -541,7 +586,7 @@ impl TobExecution {
             (93, [TobOperand::Integer(ms)]) => {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
-                self.transition(host, position, duration, None)?;
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
             }
             (91, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
                 let target = host.graphics.display();
@@ -552,6 +597,30 @@ impl TobExecution {
                     host.graphics.present_display()?;
                 }
                 return Ok(Progress::Wait);
+            }
+            (92, []) => {
+                host.graphics.finish_transition(host.graphics.display());
+            }
+            (
+                94,
+                [
+                    TobOperand::Integer(index),
+                    milliseconds,
+                    TobOperand::Integer(softness)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: softness,
+                    },
+                ],
+            ) => {
+                let index = u16::try_from(*index)
+                    .map_err(|_| self.unsupported(position, "invalid transition rule number"))?;
+                let duration = effect_parameter(milliseconds)
+                    .and_then(|ms| u32::try_from(ms).ok())
+                    .ok_or_else(|| {
+                        self.unsupported(position, "invalid rule transition duration")
+                    })?;
+                self.transition_rule(host, position, index, duration, *softness)?;
             }
             (
                 95,
@@ -567,10 +636,12 @@ impl TobExecution {
                 self.transition(
                     host,
                     position,
-                    duration,
-                    Some(TransitionTransform::VerticalSplit {
-                        reverse: *reverse != 0,
-                    }),
+                    SceneEffect {
+                        transform: Some(TransitionTransform::VerticalSplit {
+                            reverse: *reverse != 0,
+                        }),
+                        ..SceneEffect::crossfade(duration)
+                    },
                 )?;
             }
             (
@@ -599,7 +670,14 @@ impl TobExecution {
                 } else {
                     duration
                 };
-                self.transition(host, position, duration, Some(transform))?;
+                self.transition(
+                    host,
+                    position,
+                    SceneEffect {
+                        transform: Some(transform),
+                        ..SceneEffect::crossfade(duration)
+                    },
+                )?;
             }
             (
                 101,
@@ -620,10 +698,12 @@ impl TobExecution {
                 self.transition(
                     host,
                     position,
-                    duration,
-                    Some(TransitionTransform::VerticalSplit {
-                        reverse: *reverse != 0,
-                    }),
+                    SceneEffect {
+                        transform: Some(TransitionTransform::VerticalSplit {
+                            reverse: *reverse != 0,
+                        }),
+                        ..SceneEffect::crossfade(duration)
+                    },
                 )?;
             }
             (
@@ -650,11 +730,13 @@ impl TobExecution {
                 self.transition(
                     host,
                     position,
-                    unit * 6,
-                    Some(TransitionTransform::ColorFlash {
-                        color: [red, green, blue, 255],
-                        rise_ms: unit * 4,
-                    }),
+                    SceneEffect {
+                        transform: Some(TransitionTransform::ColorFlash {
+                            color: [red, green, blue, 255],
+                            rise_ms: unit * 4,
+                        }),
+                        ..SceneEffect::crossfade(unit * 6)
+                    },
                 )?;
                 self.wait = Some(WaitFor::Transition(host.graphics.display()));
                 return Ok(Progress::Wait);
@@ -688,7 +770,34 @@ impl TobExecution {
                 let edit = self.read_pose_edit(host, position, pose, *anchor)?;
                 self.discard_prepared_scene(host);
                 self.prepare_pose(host, slot, edit);
-                self.transition(host, position, duration, None)?;
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
+            }
+            (
+                105,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::Integer(ms) | TobOperand::TaggedInteger { tag: 2, value: ms },
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative quake duration"))?;
+                let duration = if duration == 0 { 500 } else { duration };
+                self.transition(
+                    host,
+                    position,
+                    SceneEffect {
+                        quake: Some(TransitionQuake {
+                            amplitude: [*x, *y],
+                            end_gain: 0.0,
+                            fill_edges: false,
+                        }),
+                        ..SceneEffect::crossfade(duration)
+                    },
+                )?;
             }
             (114, [TobOperand::Integer(0)]) => {
                 host.channels
@@ -730,6 +839,25 @@ impl TobExecution {
                         self.unsupported(position, "invalid sound effect resource name")
                     })?;
                 play_cue_effect(host, &path, FIRST_SCENARIO_EFFECT_CHANNEL + slot, repeat)?;
+            }
+            (
+                120,
+                [
+                    TobOperand::Integer(ms) | TobOperand::TaggedInteger { tag: 2, value: ms },
+                    TobOperand::Integer(slot @ (0..=3))
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: slot @ (0..=3),
+                    },
+                ],
+            ) => {
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "negative sound effect fade duration")
+                })?;
+                host.channels
+                    .lock()
+                    .unwrap()
+                    .fade_channel_out(FIRST_SCENARIO_EFFECT_CHANNEL + slot, duration);
             }
             (121, [TobOperand::Omitted]) => {
                 host.channels
@@ -826,24 +954,47 @@ impl TobExecution {
         &mut self,
         host: &mut Host,
         position: usize,
-        duration: u32,
-        transform: Option<TransitionTransform>,
+        effect: SceneEffect,
     ) -> io::Result<()> {
         self.apply_prepared_scene(host)?;
-        if duration == 0 {
+        if effect.duration == 0 {
             return host.graphics.present_display();
         }
         let display = host.graphics.display();
-        let status = host.graphics.transition_to_current_scene(
-            display,
-            duration,
-            host.timers.now(),
-            transform,
-        )?;
+        let status =
+            host.graphics
+                .transition_to_current_scene(display, effect, host.timers.now())?;
         if status != 0 {
             return Err(self.unsupported(position, "invalid transition target"));
         }
         Ok(())
+    }
+
+    fn transition_rule(
+        &mut self,
+        host: &mut Host,
+        position: usize,
+        index: u16,
+        duration: u32,
+        softness: i32,
+    ) -> io::Result<()> {
+        let bytes = host
+            .game
+            .assets_mut()
+            .read(&format!("sys/rule{index:03}.elg"), 64 * 1024 * 1024)?;
+        let mask = host.graphics.load(&bytes)?;
+        let duration = if duration == 0 { 1000 } else { duration };
+        let softness = if softness == 0 { 32 } else { softness };
+        let result = self.transition(
+            host,
+            position,
+            SceneEffect {
+                rule: Some((mask, softness)),
+                ..SceneEffect::crossfade(duration)
+            },
+        );
+        host.graphics.free(mask);
+        result
     }
 
     fn jump(&mut self, position: usize, target: i32) -> io::Result<()> {

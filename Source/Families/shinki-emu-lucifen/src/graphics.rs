@@ -420,6 +420,19 @@ pub(crate) struct SceneEffect {
     pub(crate) transform: Option<TransitionTransform>,
 }
 
+impl SceneEffect {
+    pub(crate) fn crossfade(duration: u32) -> Self {
+        Self {
+            duration,
+            rule: None,
+            mode: 0,
+            commit: false,
+            quake: None,
+            transform: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum TransitionTransform {
     ColorFlash {
@@ -2848,25 +2861,11 @@ impl Graphics {
     pub(crate) fn transition_to_current_scene(
         &mut self,
         target: i32,
-        duration: u32,
+        effect: SceneEffect,
         now: u32,
-        transform: Option<TransitionTransform>,
     ) -> io::Result<i32> {
         let destination = self.render_scene(target, 0, 0, false)?;
-        self.start_transition(
-            target,
-            Some(target),
-            SceneEffect {
-                duration,
-                rule: None,
-                mode: 0,
-                commit: false,
-                quake: None,
-                transform,
-            },
-            now,
-            Some(destination),
-        )
+        self.start_transition(target, Some(target), effect, now, Some(destination))
     }
 
     fn start_transition(
@@ -4088,7 +4087,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             graphics
-                .transition_to_current_scene(target, 100, 0, None)
+                .transition_to_current_scene(target, SceneEffect::crossfade(100), 0)
                 .unwrap(),
             0
         );
@@ -4118,12 +4117,14 @@ mod tests {
             graphics
                 .transition_to_current_scene(
                     target,
-                    198,
+                    SceneEffect {
+                        transform: Some(TransitionTransform::ColorFlash {
+                            color: flash_color,
+                            rise_ms: 132,
+                        }),
+                        ..SceneEffect::crossfade(198)
+                    },
                     0,
-                    Some(TransitionTransform::ColorFlash {
-                        color: flash_color,
-                        rise_ms: 132,
-                    }),
                 )
                 .unwrap(),
             0

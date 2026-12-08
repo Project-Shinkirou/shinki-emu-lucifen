@@ -14,6 +14,7 @@ pub(super) struct Draft {
     pub(super) speaker: Option<Vec<u8>>,
     pub(super) voice: Option<Vec<u8>>,
     pub(super) text: Option<Vec<u8>>,
+    pub(super) font_size: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +48,8 @@ impl TobExecution {
             Some(LineStage::Starting(id)) => {
                 let handle = host.tob_text_window()?;
                 if let Some(body) = self.line.text.take() {
+                    host.menu
+                        .set_scroll_font_size(handle, self.line.font_size.take());
                     let seen = host
                         .tob_read_lines
                         .get(&self.name)
