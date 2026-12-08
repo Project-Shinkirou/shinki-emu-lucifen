@@ -243,6 +243,7 @@ struct Texture {
     visible: bool,
     sampling: u8,
     stretch: Option<([i32; 2], [i32; 2])>,
+    scale: f64,
 }
 
 impl Texture {
@@ -253,7 +254,8 @@ impl Texture {
     }
 
     fn draw(&self, image: &Surface, surface: &mut Surface, offset: [i32; 2]) {
-        if let Some((position, size)) = self.stretch {
+        if self.stretch.is_some() || self.scale != 1.0 {
+            let (position, size) = self.placement();
             let position = std::array::from_fn(|axis| position[axis].saturating_add(offset[axis]));
             draw_stretched_texture(
                 image,
@@ -279,7 +281,13 @@ impl Texture {
     fn placement(&self) -> ([i32; 2], [i32; 2]) {
         self.stretch.unwrap_or_else(|| {
             let [left, top, right, bottom] = self.region;
-            (self.position, [right - left, bottom - top])
+            let original = [right - left, bottom - top];
+            let size = original.map(|length| (f64::from(length) * self.scale).round() as i32);
+            let position = [
+                self.position[0].saturating_add((original[0] - size[0]) / 2),
+                self.position[1].saturating_add(original[1] - size[1]),
+            ];
+            (position, size)
         })
     }
 }
@@ -351,6 +359,7 @@ pub(crate) struct SpriteGeometry {
     pub(crate) size: [i32; 2],
     pub(crate) origin: [i32; 2],
     pub(crate) viewport: [i32; 2],
+    pub(crate) scale: f64,
 }
 
 #[derive(Default)]
@@ -1823,6 +1832,7 @@ impl Graphics {
             source_offset: [0, 0],
             sampling: 0,
             stretch: None,
+            scale: 1.0,
             position,
             blend: 2,
             opacity: 255,
@@ -1855,6 +1865,7 @@ impl Graphics {
             source_offset: [0, 0],
             sampling: 0,
             stretch: None,
+            scale: 1.0,
             position,
             blend,
             opacity: 255,
@@ -2074,14 +2085,27 @@ impl Graphics {
     pub(crate) fn sprite_geometry(&self, id: i32) -> Option<SpriteGeometry> {
         let texture = self.textures.get(&id)?;
         let surface = self.surfaces.get(&self.layers.get(&id)?.target)?;
-        let (position, size) = texture.placement();
+        let [left, top, right, bottom] = texture.region;
+        let (position, size) = texture
+            .stretch
+            .unwrap_or((texture.position, [right - left, bottom - top]));
         let (x, y) = self.texture_image(texture).origin;
         Some(SpriteGeometry {
             position,
             size,
             origin: [i32::from(x), i32::from(y)],
             viewport: [surface.width as i32, surface.height as i32],
+            scale: texture.scale,
         })
+    }
+
+    pub(crate) fn scale_sprite(&mut self, id: i32, scale: f64) {
+        if let Some(texture) = self.textures.get_mut(&id)
+            && texture.scale != scale
+        {
+            texture.scale = scale;
+            self.dirty |= self.layers.contains_key(&id);
+        }
     }
 
     pub(crate) fn set_sprite_plane(&mut self, id: i32, plane: i32) {

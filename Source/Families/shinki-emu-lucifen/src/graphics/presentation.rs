@@ -122,7 +122,8 @@ impl Draw {
                 height,
             ],
             opacity: Some(texture.opacity),
-            filtered: texture.stretch.is_some() && texture.sampling & 0x0f != 0,
+            filtered: (texture.stretch.is_some() || texture.scale != 1.0)
+                && texture.sampling & 0x0f != 0,
             transient: false,
         }
     }
@@ -338,6 +339,7 @@ mod tests {
                     visible: true,
                     sampling: 0,
                     stretch: None,
+                    scale: 1.0,
                 },
             );
             graphics.layers.insert(
