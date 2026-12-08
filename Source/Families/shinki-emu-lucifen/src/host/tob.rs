@@ -339,7 +339,7 @@ impl TobExecution {
                     TobOperand::Omitted,
                     TobOperand::Omitted,
                     TobOperand::Omitted,
-                    TobOperand::Omitted,
+                    TobOperand::Omitted | TobOperand::Integer(1),
                     TobOperand::Omitted,
                 ],
             ) => {
@@ -348,6 +348,8 @@ impl TobExecution {
                 let duration = u32::try_from(*ms).map_err(|_| {
                     self.unsupported(position, "negative background motion duration")
                 })?;
+                // Sequences that mark the pan for a dissolve use the same
+                // motion. The transition renders the destination live.
                 host.stop_tob_background_motion();
                 let motion = host.effects.start_background(
                     host.graphics.display(),
@@ -926,13 +928,22 @@ impl TobExecution {
                     TobOperand::Integer(value) => *value != 0,
                     _ => return Err(self.unsupported(position, "sound effect repeat operand")),
                 };
-                let path = path.strip_suffix(&[0]).unwrap_or(path);
-                let path = encoding_rs::SHIFT_JIS
-                    .decode_without_bom_handling_and_without_replacement(path)
-                    .ok_or_else(|| {
-                        self.unsupported(position, "invalid sound effect resource name")
-                    })?;
-                play_cue_effect(host, &path, FIRST_SCENARIO_EFFECT_CHANNEL + slot, repeat)?;
+                self.play_cue_effect(host, position, path, slot, repeat, 0)?;
+            }
+            (
+                119,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(ms),
+                    TobOperand::Integer(slot @ (0..=3)),
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "negative sound effect fade duration")
+                })?;
+                // The sibling fade-in routine starts the cue as a loop.
+                self.play_cue_effect(host, position, path, *slot, true, duration)?;
             }
             (
                 120,
@@ -989,6 +1000,34 @@ impl TobExecution {
                 result?;
                 return Err(self.unsupported(position, "invalid background target"));
             }
+        }
+        Ok(())
+    }
+
+    fn play_cue_effect(
+        &self,
+        host: &mut Host,
+        position: usize,
+        path: &[u8],
+        slot: i32,
+        repeat: bool,
+        fade_ms: u32,
+    ) -> io::Result<()> {
+        let path = path.strip_suffix(&[0]).unwrap_or(path);
+        let path = encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(path)
+            .ok_or_else(|| self.unsupported(position, "invalid sound effect resource name"))?;
+        let bytes = host.game.assets_mut().read(&path, 64 * 1024 * 1024)?;
+        let clip = crate::sound::decode_clip(&bytes, &host.audio_control.stop);
+        let mut channels = host.channels.lock().unwrap();
+        let channel = FIRST_SCENARIO_EFFECT_CHANNEL + slot;
+        if channels.load(channel, clip) != 0 || channels.start_fade(channel, repeat, fade_ms) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Lucifen TOB0 sound effect {path} could not be played on channel {channel}"
+                ),
+            ));
         }
         Ok(())
     }
@@ -1244,19 +1283,6 @@ fn play_cue_music(host: &mut Host, track: i32, fade_ms: u32, repeat: bool) -> io
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("Lucifen TOB0 music cue {track} has no playable track"),
-        ));
-    }
-    Ok(())
-}
-
-fn play_cue_effect(host: &mut Host, path: &str, channel: i32, repeat: bool) -> io::Result<()> {
-    let bytes = host.game.assets_mut().read(path, 64 * 1024 * 1024)?;
-    let clip = crate::sound::decode_clip(&bytes, &host.audio_control.stop);
-    let mut channels = host.channels.lock().unwrap();
-    if channels.load(channel, clip) != 0 || channels.start(channel, repeat) != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Lucifen TOB0 sound effect {path} could not be played on channel {channel}"),
         ));
     }
     Ok(())
