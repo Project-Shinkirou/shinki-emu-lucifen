@@ -136,6 +136,7 @@ impl NativeLayout {
             (Self::Later, 84) => -2,
             (Self::Later, 96..=254) => -4,
             (Self::Later, 256..=439) => -5,
+            (Self::Later, 442) => -6,
             (Self::Later, 446..=514) => -6,
             (Self::Later, 527..=700) => -7,
             (Self::Later, 702..=731) => -8,
