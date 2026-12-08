@@ -1,4 +1,5 @@
 use super::{Host, packed_rgb};
+use crate::effects::{ParticleKind, ParticleSettings};
 use crate::graphics::TransitionTransform;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
@@ -147,6 +148,51 @@ impl TobExecution {
                 let display = host.graphics.display();
                 if !host.graphics.shift_background(display, [*x, *y]) {
                     return Err(self.unsupported(position, "background crop without a background"));
+                }
+            }
+            (
+                61,
+                [
+                    TobOperand::Integer(0),
+                    TobOperand::Integer(count)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: count,
+                    },
+                    TobOperand::Integer(primary @ (0 | 1)),
+                    TobOperand::Integer(prefill @ (0 | 1))
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: prefill @ (0 | 1),
+                    },
+                    overlay,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let count = usize::try_from(*count)
+                    .map_err(|_| self.unsupported(position, "negative paper particle count"))?;
+                let overlay = match overlay {
+                    TobOperand::Omitted | TobOperand::Integer(0) => false,
+                    TobOperand::Integer(1) => true,
+                    _ => return Err(self.unsupported(position, "paper overlay operand")),
+                };
+                let effect = if count == 0 {
+                    None
+                } else {
+                    Some(host.start_scene_particles(
+                        host.graphics.display(),
+                        ParticleSettings {
+                            kind: ParticleKind::Paper,
+                            count,
+                            priority: 100,
+                            priority_step: 1993,
+                            prefill: *prefill != 0,
+                            visible: [*primary != 0, overlay],
+                        },
+                    )?)
+                };
+                if let Some(old) = std::mem::replace(&mut host.tob_paper_effect, effect) {
+                    host.effects.stop(old, &mut host.graphics);
                 }
             }
             (93, [TobOperand::Integer(ms)]) => {

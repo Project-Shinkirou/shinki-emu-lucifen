@@ -26,6 +26,7 @@ pub(crate) use translation::Translation;
 pub struct Host {
     game: Game,
     tob_execution: Option<tob::TobExecution>,
+    tob_paper_effect: Option<i32>,
     graphics: Graphics,
     menu: crate::menu::Menu,
     animations: crate::animation::Animations,
@@ -115,6 +116,7 @@ impl Host {
         Ok(Self {
             game,
             tob_execution: None,
+            tob_paper_effect: None,
             graphics: Graphics::open(system.width, system.height)?,
             menu: crate::menu::Menu::default(),
             animations: crate::animation::Animations::default(),
@@ -4401,10 +4403,18 @@ impl Host {
                 self.arg(call, 7)?.integer()? != 0,
             ],
         };
-        let mut samples = vec![0; kind.atlases()];
+        self.start_scene_particles(target, settings)
+    }
+
+    fn start_scene_particles(
+        &mut self,
+        target: i32,
+        settings: crate::effects::ParticleSettings,
+    ) -> io::Result<i32> {
+        let mut samples = vec![0; settings.kind.atlases()];
         let result = (|| {
             for (index, sample) in samples.iter_mut().enumerate() {
-                let name = kind.atlas_name(index);
+                let name = settings.kind.atlas_name(index);
                 let bytes = self.game.assets_mut().read(&name, 64 * 1024 * 1024)?;
                 *sample = self.graphics.load(&bytes)?;
             }
