@@ -209,7 +209,9 @@ impl Host {
             }
             return Ok(Step::Yield);
         }
-        if let Some(mut execution) = self.tob_execution.take() {
+        if !self.game.vm().tob_statement_running()
+            && let Some(mut execution) = self.tob_execution.take()
+        {
             if execution.advance(self)? {
                 self.tob_execution = Some(execution);
             } else {
@@ -218,6 +220,10 @@ impl Host {
             return Ok(Step::BudgetExhausted);
         }
         let step = self.game.advance(budget)?;
+        if matches!(step, Step::Finished) && self.game.vm().tob_statement_running() {
+            self.game.vm_mut().resume_tob_scene();
+            return Ok(Step::BudgetExhausted);
+        }
         if matches!(step, Step::Yield | Step::Finished) {
             self.tick_presentation(matches!(step, Step::Finished))?;
         }
@@ -3272,6 +3278,12 @@ impl Host {
     }
 
     fn open_tob_scene(&mut self, call: NativeCall) -> io::Result<Step> {
+        if self.tob_execution.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "nested Lucifen TOB scene calls",
+            ));
+        }
         let name = self.resource_name(call, 1)?;
         self.tob_execution = Some(self.load_tob_scene(&name)?);
         Ok(Step::BudgetExhausted)

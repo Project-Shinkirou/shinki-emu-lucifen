@@ -82,12 +82,30 @@ impl Module {
             writes: BTreeMap::new(),
         })
     }
+
+    fn from_tob(program: TobProgram<'_>) -> io::Result<Self> {
+        Ok(Self {
+            image: program.image.to_vec(),
+            code_len: u32::try_from(program.image.len())
+                .map_err(|_| invalid("Lucifen TOB program exceeds the VM image range"))?,
+            relocations: program.relocations()?,
+            writes: BTreeMap::new(),
+        })
+    }
 }
 
 struct Caller {
     module: usize,
     cursor: (usize, u32),
     sp: usize,
+}
+
+struct TobStatement {
+    module: usize,
+    outer: Caller,
+    return_value: Word,
+    pending: NativeCall,
+    callers: Vec<Caller>,
 }
 
 #[derive(Clone)]
@@ -115,6 +133,7 @@ pub struct Vm {
     pending: Option<NativeCall>,
     finished: bool,
     callers: Vec<Caller>,
+    tob_statement: Option<TobStatement>,
 }
 
 impl Vm {
@@ -150,6 +169,7 @@ impl Vm {
             pending: None,
             finished: false,
             callers: Vec::new(),
+            tob_statement: None,
         })
     }
 
@@ -433,6 +453,7 @@ impl Vm {
 
     pub(crate) fn finish(&mut self) {
         self.callers.clear();
+        self.tob_statement = None;
         self.finished = true;
     }
 
@@ -440,13 +461,7 @@ impl Vm {
         &mut self,
         expression: TobProgram<'_>,
     ) -> io::Result<bool> {
-        let module = Module {
-            image: expression.image.to_vec(),
-            code_len: u32::try_from(expression.image.len())
-                .map_err(|_| invalid("Lucifen TOB expression exceeds the VM image range"))?,
-            relocations: expression.relocations()?,
-            writes: BTreeMap::new(),
-        };
+        let module = Module::from_tob(expression)?;
         let id = self.next_module;
         self.next_module = id
             .checked_add(1)
@@ -487,6 +502,61 @@ impl Vm {
         result
     }
 
+    pub(crate) fn start_tob_statement(&mut self, program: TobProgram<'_>) -> io::Result<()> {
+        let pending = self
+            .pending
+            .ok_or_else(|| invalid("missing Lucifen TOB scene call"))?;
+        if self.tob_statement.is_some() {
+            return Err(invalid("nested Lucifen TOB statement"));
+        }
+        let module = Module::from_tob(program)?;
+        let id = self.next_module;
+        let next = id
+            .checked_add(1)
+            .ok_or_else(|| invalid("Lucifen module counter overflow"))?;
+        let outer = Caller {
+            module: self.active_module,
+            cursor: self.cursor,
+            sp: self.sp,
+        };
+        self.push(Word::default())?;
+        self.next_module = next;
+        self.modules.insert(id, module);
+        self.tob_statement = Some(TobStatement {
+            module: id,
+            outer,
+            return_value: self.return_value,
+            pending,
+            callers: std::mem::take(&mut self.callers),
+        });
+        self.active_module = id;
+        self.cursor = (id, 0);
+        self.pending = None;
+        self.finished = false;
+        Ok(())
+    }
+
+    pub(crate) fn tob_statement_running(&self) -> bool {
+        self.tob_statement.is_some()
+    }
+
+    pub(crate) fn resume_tob_scene(&mut self) {
+        let Some(statement) = self.tob_statement.take() else {
+            return;
+        };
+        self.modules.retain(|id, _| *id < statement.module);
+        self.memory.retain(|address, _| {
+            !matches!(address, Address::Stack(offset) if *offset >= statement.outer.sp)
+        });
+        self.active_module = statement.outer.module;
+        self.cursor = statement.outer.cursor;
+        self.sp = statement.outer.sp;
+        self.return_value = statement.return_value;
+        self.pending = Some(statement.pending);
+        self.callers = statement.callers;
+        self.finished = false;
+    }
+
     pub(crate) fn restart_from_slot(&mut self, bytes: &[u8]) -> io::Result<()> {
         let script = Sob::parse(bytes)?;
         if script.kind != ModuleKind::Script {
@@ -515,6 +585,7 @@ impl Vm {
         self.pending = None;
         self.finished = false;
         self.callers.clear();
+        self.tob_statement = None;
         self.live_slot_variables.clear();
         Ok(())
     }
@@ -1201,8 +1272,7 @@ fn invalid(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
 
-    #[test]
-    fn tob_predicate_reuses_sob_math_and_preserves_the_pending_scene_call() {
+    fn parked_tob_vm() -> Vm {
         let mut sob = b"SOB0".to_vec();
         let relocations = [0u32, 1, 4, 793, 0, 0, 0, 0];
         sob.extend((relocations.len() as u32 * 4).to_le_bytes());
@@ -1217,6 +1287,12 @@ mod tests {
             vm.advance(16).unwrap(),
             Step::Calling(NativeCall { function: 793, .. })
         ));
+        vm
+    }
+
+    #[test]
+    fn tob_predicate_reuses_sob_math_and_preserves_the_pending_scene_call() {
+        let mut vm = parked_tob_vm();
         vm.write(Address::User(0), Word::Integer(88)).unwrap();
 
         // Load an engine word, compare to 2, and write the inline result.
@@ -1237,6 +1313,37 @@ mod tests {
             );
             assert_eq!(vm.read(Address::User(0)).unwrap(), Word::Integer(88));
         }
+        vm.complete_call(Word::Integer(0)).unwrap();
+        assert!(matches!(vm.advance(16).unwrap(), Step::Finished));
+    }
+
+    #[test]
+    fn tob_statement_yields_and_services_a_native_call_before_resuming_its_scene() {
+        let mut vm = parked_tob_vm();
+
+        let image: Vec<_> = [0u32, 5, 677, 0, 0, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let relocations: Vec<_> = [0u32, 1, 8, 676, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        vm.start_tob_statement(TobProgram::statement(&image, &relocations))
+            .unwrap();
+        assert!(matches!(vm.advance(16).unwrap(), Step::Yield));
+        assert!(matches!(
+            vm.advance(16).unwrap(),
+            Step::Calling(NativeCall { function: 676, .. })
+        ));
+        vm.complete_call(Word::Integer(0)).unwrap();
+        assert!(matches!(vm.advance(16).unwrap(), Step::Finished));
+
+        vm.resume_tob_scene();
+        assert!(matches!(
+            vm.advance(16).unwrap(),
+            Step::Calling(NativeCall { function: 793, .. })
+        ));
         vm.complete_call(Word::Integer(0)).unwrap();
         assert!(matches!(vm.advance(16).unwrap(), Step::Finished));
     }

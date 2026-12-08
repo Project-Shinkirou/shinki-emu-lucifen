@@ -26,13 +26,15 @@ impl TobExecution {
             return Ok(false);
         };
         self.offset = next;
-        let TobRecordKind::Command(command) = record.kind else {
-            let detail = match record.kind {
-                TobRecordKind::Statement { .. } => "inline statement",
-                TobRecordKind::Text(_) => "dialogue text",
-                TobRecordKind::Command(_) => unreachable!(),
-            };
-            return Err(self.unsupported(position, detail));
+        let command = match record.kind {
+            TobRecordKind::Command(command) => command,
+            TobRecordKind::Statement { metadata, program } => {
+                host.game
+                    .vm_mut()
+                    .start_tob_statement(TobProgram::statement(metadata, program))?;
+                return Ok(true);
+            }
+            TobRecordKind::Text(_) => return Err(self.unsupported(position, "dialogue text")),
         };
         let operands = command.operands()?;
         let condition = match command.qualifier {
