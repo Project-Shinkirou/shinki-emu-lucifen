@@ -1,4 +1,5 @@
 use super::{Host, TobExecution, actor_position};
+use crate::effects::SpritePlacement;
 use shinki_emu_lucifen_formats::TobOperand;
 use std::io;
 
@@ -19,7 +20,12 @@ pub(super) enum ActorEdit {
 #[derive(Default)]
 pub(super) struct PreparedScene {
     actors: [Option<ActorEdit>; 5],
-    back_order: Vec<usize>,
+    placement: Vec<PreparedPlacement>,
+}
+
+enum PreparedPlacement {
+    Position(usize, String),
+    Back(usize),
 }
 
 impl ActorEdit {
@@ -105,12 +111,17 @@ impl TobExecution {
     }
 
     pub(super) fn prepare_back_order(&mut self, slot: usize) {
-        let order = &mut self
-            .prepared_scene
+        self.prepared_scene
             .get_or_insert_with(PreparedScene::default)
-            .back_order;
-        order.retain(|&item| item != slot);
-        order.push(slot);
+            .placement
+            .push(PreparedPlacement::Back(slot));
+    }
+
+    pub(super) fn prepare_actor_position(&mut self, slot: usize, path: String) {
+        self.prepared_scene
+            .get_or_insert_with(PreparedScene::default)
+            .placement
+            .push(PreparedPlacement::Position(slot, path));
     }
 
     pub(super) fn discard_prepared_scene(&mut self, host: &mut Host) {
@@ -134,10 +145,17 @@ impl TobExecution {
                 }
             }
         }
-        for slot in scene.back_order {
-            if let Some(texture) = host.tob_actors[slot].visible {
-                host.graphics
-                    .move_layer(target, texture, BACK_ACTOR_PRIORITY, false, true);
+        for placement in scene.placement {
+            match placement {
+                PreparedPlacement::Position(slot, path) => {
+                    host.place_prepared_actor(slot, &path)?
+                }
+                PreparedPlacement::Back(slot) => {
+                    if let Some(texture) = host.tob_actors[slot].visible {
+                        host.graphics
+                            .move_layer(target, texture, BACK_ACTOR_PRIORITY, false, true);
+                    }
+                }
             }
         }
         Ok(())
@@ -145,6 +163,28 @@ impl TobExecution {
 }
 
 impl Host {
+    fn place_prepared_actor(&mut self, slot: usize, path: &str) -> io::Result<()> {
+        let actor = &mut self.tob_actors[slot];
+        let Some(texture) = actor.visible else {
+            return Ok(());
+        };
+        if let Some(motion) = actor.motion.take() {
+            self.effects.stop(motion, &mut self.graphics);
+        }
+        let Some(geometry) = self.graphics.sprite_geometry(texture) else {
+            return Ok(());
+        };
+        let placement = SpritePlacement::parse(path, geometry)?;
+        let [x, y] = placement.position;
+        self.graphics.texture_move(texture, x, y, false);
+        if placement.opacity >= 0 {
+            self.graphics
+                .texture_opacity(texture, placement.opacity as u8);
+        }
+        self.graphics.set_sprite_plane(texture, placement.plane);
+        Ok(())
+    }
+
     fn apply_tob_actor_edit(
         &mut self,
         target: i32,

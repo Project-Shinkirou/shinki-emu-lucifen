@@ -311,8 +311,8 @@ impl SpritePlacement {
                 b'a' => {
                     easing(&mut input)?;
                 }
-                b'f' => placement.plane = 1,
-                b'b' => placement.plane = 2,
+                b'f' | b'F' => placement.plane = 1,
+                b'b' | b'B' => placement.plane = 2,
                 b'i' => placement.opacity = 255,
                 b'o' => placement.opacity = 0,
                 b'l' => placement.position = [anchor_x - width / 4, anchor_y],

@@ -411,7 +411,7 @@ impl TobExecution {
                 [
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Bytes(path),
-                    TobOperand::Integer(ms),
+                    duration,
                     TobOperand::Omitted,
                     TobOperand::Omitted,
                     TobOperand::Omitted,
@@ -419,10 +419,49 @@ impl TobExecution {
             ) => {
                 let path = motion_path(path)
                     .map_err(|_| self.unsupported(position, "non-ASCII character movement"))?;
-                let duration = u32::try_from(*ms).map_err(|_| {
-                    self.unsupported(position, "negative character movement duration")
-                })?;
+                let duration = match duration {
+                    TobOperand::Integer(ms) => u32::try_from(*ms).map_err(|_| {
+                        self.unsupported(position, "negative character movement duration")
+                    })?,
+                    TobOperand::Omitted if matches!(path.trim(), "F" | "B" | "f" | "b") => 0,
+                    // For an omitted duration the timing is in the motion string.
+                    TobOperand::Omitted => 1,
+                    _ => {
+                        return Err(
+                            self.unsupported(position, "invalid character movement duration")
+                        );
+                    }
+                };
                 self.move_actor(host, position, *slot as usize, path, duration)?;
+            }
+            (
+                82,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(0) | TobOperand::TaggedInteger { tag: 2, value: 0 },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let path = motion_path(path)
+                    .map_err(|_| self.unsupported(position, "invalid character placement path"))?;
+                self.move_actor(host, position, *slot as usize, path, 0)?;
+            }
+            (
+                82,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let path = motion_path(path)
+                    .map_err(|_| {
+                        self.unsupported(position, "invalid prepared character placement path")
+                    })?
+                    .to_owned();
+                self.prepare_actor_position(*slot as usize, path);
             }
             (
                 85,
