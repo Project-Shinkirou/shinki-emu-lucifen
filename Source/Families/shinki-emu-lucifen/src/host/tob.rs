@@ -322,7 +322,7 @@ impl TobExecution {
                 [
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Bytes(pose),
-                    TobOperand::Integer(-1),
+                    TobOperand::Integer(-1) | TobOperand::TaggedInteger { tag: 2, value: -1 },
                     TobOperand::Integer(0),
                     TobOperand::Omitted,
                 ],
