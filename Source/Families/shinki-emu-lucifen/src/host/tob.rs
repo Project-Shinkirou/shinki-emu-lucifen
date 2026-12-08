@@ -2,11 +2,21 @@ use super::Host;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
+const SCENARIO_VOICE_CHANNEL: i32 = 6;
+
+pub(super) enum Progress {
+    Continue,
+    Wait,
+    End,
+}
+
 pub(super) struct TobExecution {
     name: String,
     stream: Box<[u8]>,
     boundaries: BTreeSet<usize>,
     offset: usize,
+    fade_duration_ms: u32,
+    transitioning: Option<i32>,
 }
 
 impl TobExecution {
@@ -17,13 +27,21 @@ impl TobExecution {
             stream: stream.into(),
             boundaries,
             offset: 0,
+            fade_duration_ms: 0,
+            transitioning: None,
         }
     }
 
-    pub(super) fn advance(&mut self, host: &mut Host) -> io::Result<bool> {
+    pub(super) fn advance(&mut self, host: &mut Host) -> io::Result<Progress> {
+        if let Some(target) = self.transitioning {
+            if host.graphics.transition_active(target) {
+                return Ok(Progress::Wait);
+            }
+            self.transitioning = None;
+        }
         let position = self.offset;
         let Some((record, next)) = TobRecord::read(&self.stream, position)? else {
-            return Ok(false);
+            return Ok(Progress::End);
         };
         self.offset = next;
         let command = match record.kind {
@@ -32,7 +50,7 @@ impl TobExecution {
                 host.game
                     .vm_mut()
                     .start_tob_statement(TobProgram::statement(metadata, program))?;
-                return Ok(true);
+                return Ok(Progress::Continue);
             }
             TobRecordKind::Text(_) => return Err(self.unsupported(position, "dialogue text")),
         };
@@ -48,7 +66,7 @@ impl TobExecution {
                 .execute_tob_expression(TobProgram::expression(first, second))?,
         };
         if !condition {
-            return Ok(true);
+            return Ok(Progress::Continue);
         }
         match (command.opcode, operands.as_slice()) {
             (0 | 3, [TobOperand::Integer(target)])
@@ -76,7 +94,7 @@ impl TobExecution {
                     })?;
                 *self = host.load_tob_scene(&name)?;
             }
-            (9, [TobOperand::Omitted, TobOperand::Omitted]) => return Ok(false),
+            (9, [TobOperand::Omitted, TobOperand::Omitted]) => return Ok(Progress::End),
             (4, [TobOperand::Embedded { first, second }])
                 if matches!(command.qualifier, TobQualifier::None) =>
             {
@@ -91,6 +109,83 @@ impl TobExecution {
                 let limit = host.encoded_prefix_length(caption, host.slot_chapter.len() - 1);
                 host.slot_chapter.fill(0);
                 host.slot_chapter[..limit].copy_from_slice(&caption[..limit]);
+            }
+            (
+                34,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let path = path.strip_suffix(&[0]).unwrap_or(path);
+                let path = encoding_rs::SHIFT_JIS
+                    .decode_without_bom_handling_and_without_replacement(path)
+                    .ok_or_else(|| {
+                        self.unsupported(position, "invalid background resource name")
+                    })?;
+                let image = host.game.assets_mut().read(&path, 64 * 1024 * 1024)?;
+                let display = host.graphics.display();
+                let bitmap = host.graphics.load(&image)?;
+                let installed = host
+                    .graphics
+                    .set_background_image(display, bitmap, [0, 0], false);
+                host.graphics.free(bitmap);
+                if !installed? {
+                    return Err(self.unsupported(position, "invalid background target"));
+                }
+            }
+            (
+                35,
+                [
+                    TobOperand::Integer(color),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let [blue, green, red, _] = color.to_le_bytes();
+                let display = host.graphics.display();
+                if !host
+                    .graphics
+                    .set_background_color(display, [red, green, blue, 255], 0)?
+                {
+                    return Err(self.unsupported(position, "invalid background target"));
+                }
+            }
+            (
+                39,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let display = host.graphics.display();
+                if !host.graphics.shift_background(display, [*x, *y]) {
+                    return Err(self.unsupported(position, "background crop without a background"));
+                }
+            }
+            (93, [TobOperand::Integer(ms)]) => {
+                self.fade_duration_ms = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
+            }
+            (91, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
+                let display = host.graphics.display();
+                let duration = std::mem::take(&mut self.fade_duration_ms);
+                if duration == 0 {
+                    host.graphics.present_display()?;
+                } else {
+                    let status =
+                        host.graphics
+                            .fade_from_last_frame(display, duration, host.timers.now())?;
+                    if status != 0 {
+                        return Err(self.unsupported(position, "invalid background fade target"));
+                    }
+                    self.transitioning = Some(display);
+                }
+                return Ok(Progress::Wait);
+            }
+            (114, [TobOperand::Integer(0)]) => {
+                // The Later scripts prepare scenario voices on slot six.
+                host.channels.lock().unwrap().stop(SCENARIO_VOICE_CHANNEL);
             }
             (
                 115,
@@ -110,7 +205,7 @@ impl TobExecution {
             }
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
-        Ok(true)
+        Ok(Progress::Continue)
     }
 
     fn jump(&mut self, position: usize, target: i32) -> io::Result<()> {

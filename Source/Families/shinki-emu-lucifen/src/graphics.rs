@@ -2802,13 +2802,45 @@ impl Graphics {
         effect: SceneEffect,
         now: u32,
     ) -> io::Result<i32> {
+        let peer = self.transition_sources.get(&target).copied();
+        self.start_transition(target, peer, effect, now)
+    }
+
+    pub(crate) fn fade_from_last_frame(
+        &mut self,
+        target: i32,
+        duration: u32,
+        now: u32,
+    ) -> io::Result<i32> {
+        self.start_transition(
+            target,
+            Some(target),
+            SceneEffect {
+                duration,
+                rule: None,
+                mode: 0,
+                commit: false,
+                quake: None,
+                transform: None,
+            },
+            now,
+        )
+    }
+
+    fn start_transition(
+        &mut self,
+        target: i32,
+        peer: Option<i32>,
+        effect: SceneEffect,
+        now: u32,
+    ) -> io::Result<i32> {
         if effect.duration == 0 {
             return Ok(-2);
         }
         let Some(base) = self.surfaces.get(&target) else {
             return Ok(-1);
         };
-        let Some(&peer) = self.transition_sources.get(&target) else {
+        let Some(peer) = peer else {
             return Ok(2);
         };
         if effect.mode == 2

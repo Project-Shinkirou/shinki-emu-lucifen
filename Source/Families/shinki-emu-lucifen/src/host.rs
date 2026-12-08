@@ -212,12 +212,21 @@ impl Host {
         if !self.game.vm().tob_statement_running()
             && let Some(mut execution) = self.tob_execution.take()
         {
-            if execution.advance(self)? {
-                self.tob_execution = Some(execution);
-            } else {
-                self.game.vm_mut().complete_call(Word::Integer(0))?;
-            }
-            return Ok(Step::BudgetExhausted);
+            return match execution.advance(self)? {
+                tob::Progress::Continue => {
+                    self.tob_execution = Some(execution);
+                    Ok(Step::BudgetExhausted)
+                }
+                tob::Progress::Wait => {
+                    self.tob_execution = Some(execution);
+                    self.tick_presentation(false)?;
+                    Ok(Step::Yield)
+                }
+                tob::Progress::End => {
+                    self.game.vm_mut().complete_call(Word::Integer(0))?;
+                    Ok(Step::BudgetExhausted)
+                }
+            };
         }
         let step = self.game.advance(budget)?;
         if matches!(step, Step::Finished) && self.game.vm().tob_statement_running() {
