@@ -1,6 +1,6 @@
 use super::{Host, packed_rgb};
 use crate::effects::{ParticleKind, ParticleSettings};
-use crate::graphics::TransitionTransform;
+use crate::graphics::{BitmapTarget, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
@@ -295,6 +295,39 @@ impl TobExecution {
                 }
             }
             (
+                76,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Integer(edge @ (0..=2)),
+                    TobOperand::Integer(outside @ (0 | 1)),
+                    TobOperand::Integer(0),
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let actor = &host.tob_actors[*slot as usize];
+                let texture = actor.staged.or(actor.visible).ok_or_else(|| {
+                    self.unsupported(position, "character positioning without a pose")
+                })?;
+                let image = host
+                    .graphics
+                    .bitmap(BitmapTarget::Texture(texture))
+                    .ok_or_else(|| {
+                        self.unsupported(position, "invalid character position target")
+                    })?;
+                // The sibling position routine adds the original bitmap
+                // origin after calculating the viewport-relative anchor.
+                let (x, y) = image.origin;
+                let position = actor_position(
+                    [host.system.width as i32, host.system.height as i32],
+                    [i32::from(x), i32::from(y)],
+                    image.width as i32,
+                    *edge,
+                    *outside != 0,
+                );
+                host.graphics
+                    .texture_move(texture, position[0], position[1], false);
+            }
+            (
                 81,
                 [
                     TobOperand::Integer(slot @ (0..=4)),
@@ -534,6 +567,44 @@ impl TobExecution {
                 self.name
             ),
         )
+    }
+}
+
+fn actor_position(
+    [width, height]: [i32; 2],
+    [x, y]: [i32; 2],
+    sprite_width: i32,
+    edge: i32,
+    outside: bool,
+) -> [i32; 2] {
+    match (edge, outside) {
+        (0, true) => [x, height],
+        (1, true) => [-sprite_width, y],
+        (2, true) => [width, y],
+        (1, false) => [x - width / 4, y],
+        (2, false) => [x + width / 4, y],
+        _ => [x, y],
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn actor_position_uses_bitmap_origin_or_places_the_sprite_outside_the_edge() {
+    let viewport = [800, 600];
+    let origin = [172, 59];
+    let width = 456;
+    for (edge, outside, expected) in [
+        (0, false, origin),
+        (1, false, [-28, 59]),
+        (2, false, [372, 59]),
+        (0, true, [172, 600]),
+        (1, true, [-456, 59]),
+        (2, true, [800, 59]),
+    ] {
+        assert_eq!(
+            actor_position(viewport, origin, width, edge, outside),
+            expected
+        );
     }
 }
 
