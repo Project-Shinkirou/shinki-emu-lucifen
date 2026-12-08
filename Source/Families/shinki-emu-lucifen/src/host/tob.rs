@@ -37,6 +37,7 @@ pub(super) struct TobExecution {
     line: message::Draft,
     line_stage: Option<message::LineStage>,
     choice: Option<choice::Draft>,
+    caller: Option<Box<Self>>,
 }
 
 impl TobExecution {
@@ -52,6 +53,7 @@ impl TobExecution {
             line: message::Draft::default(),
             line_stage: None,
             choice: None,
+            caller: None,
         }
     }
 
@@ -88,8 +90,7 @@ impl TobExecution {
         }
         let position = self.offset;
         let Some((record, next)) = TobRecord::read(&self.stream, position)? else {
-            self.discard_prepared_scene(host);
-            return Ok(Progress::End);
+            return Ok(self.finish_scene(host));
         };
         self.offset = next;
         let command = match record.kind {
@@ -121,7 +122,8 @@ impl TobExecution {
         if !condition {
             return Ok(Progress::Continue);
         }
-        match (command.opcode, operands.as_slice()) {
+        let opcode = command.opcode;
+        match (opcode, operands.as_slice()) {
             (0 | 3, [TobOperand::Integer(target)])
             | (
                 8,
@@ -135,7 +137,7 @@ impl TobExecution {
             ) => {
                 self.jump(position, *target)?;
             }
-            (8, [TobOperand::Omitted, TobOperand::Bytes(name)]) => {
+            (7 | 8, [TobOperand::Omitted, TobOperand::Bytes(name)]) => {
                 let name = name.strip_suffix(&[0]).unwrap_or(name);
                 let name = encoding_rs::SHIFT_JIS
                     .decode_without_bom_handling_and_without_replacement(name)
@@ -145,13 +147,18 @@ impl TobExecution {
                             "invalid Lucifen TOB scenario name",
                         )
                     })?;
-                let scene = host.load_tob_scene(&name)?;
+                let mut scene = host.load_tob_scene(&name)?;
                 self.discard_prepared_scene(host);
-                *self = scene;
+                if opcode == 7 {
+                    std::mem::swap(self, &mut scene);
+                    self.caller = Some(Box::new(scene));
+                } else {
+                    scene.caller = self.caller.take();
+                    *self = scene;
+                }
             }
             (9, [TobOperand::Omitted, TobOperand::Omitted]) => {
-                self.discard_prepared_scene(host);
-                return Ok(Progress::End);
+                return Ok(self.finish_scene(host));
             }
             (12, [TobOperand::Integer(id)]) => {
                 let id = u32::try_from(*id)
@@ -985,6 +992,16 @@ impl TobExecution {
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
         Ok(Progress::Continue)
+    }
+
+    fn finish_scene(&mut self, host: &mut Host) -> Progress {
+        self.discard_prepared_scene(host);
+        if let Some(caller) = self.caller.take() {
+            *self = *caller;
+            Progress::Continue
+        } else {
+            Progress::End
+        }
     }
 
     fn load_background(&self, host: &mut Host, position: usize, path: &[u8]) -> io::Result<()> {
