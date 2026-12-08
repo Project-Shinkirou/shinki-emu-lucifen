@@ -1,4 +1,6 @@
-use shinki_emu_lucifen_formats::{ModuleKind, Relocation, Sob, UserVariables, Variable};
+use shinki_emu_lucifen_formats::{
+    ModuleKind, Relocation, Sob, TobProgram, UserVariables, Variable,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -422,6 +424,57 @@ impl Vm {
     pub(crate) fn finish(&mut self) {
         self.callers.clear();
         self.finished = true;
+    }
+
+    pub(crate) fn execute_tob_expression(
+        &mut self,
+        expression: TobProgram<'_>,
+    ) -> io::Result<bool> {
+        let module = Module {
+            image: expression.image.to_vec(),
+            code_len: u32::try_from(expression.image.len())
+                .map_err(|_| invalid("Lucifen TOB expression exceeds the VM image range"))?,
+            relocations: expression.relocations()?,
+            writes: BTreeMap::new(),
+        };
+        let id = self.next_module;
+        self.next_module = id
+            .checked_add(1)
+            .ok_or_else(|| invalid("Lucifen module counter overflow"))?;
+        self.modules.insert(id, module);
+        let (cursor, sp, return_value, pending, finished) = (
+            self.cursor,
+            self.sp,
+            self.return_value,
+            self.pending.take(),
+            self.finished,
+        );
+        // TOB predicates write their result to user word zero.
+        let result_address = Address::User(0);
+        let previous_result = self.memory.remove(&result_address);
+        self.cursor = (id, 0);
+        self.finished = false;
+        let result = self
+            .push(Word::default())
+            .and_then(|()| match self.advance(8192)? {
+                Step::Finished => Ok(self.read(result_address)?.integer()? != 0),
+                _ => Err(invalid(
+                    "Lucifen TOB expression did not return synchronously",
+                )),
+            });
+        self.modules.remove(&id);
+        self.memory
+            .retain(|address, _| !matches!(address, Address::Stack(offset) if *offset >= sp));
+        self.memory.remove(&result_address);
+        if let Some(value) = previous_result {
+            self.memory.insert(result_address, value);
+        }
+        self.cursor = cursor;
+        self.sp = sp;
+        self.return_value = return_value;
+        self.pending = pending;
+        self.finished = finished;
+        result
     }
 
     pub(crate) fn restart_from_slot(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -1137,6 +1190,46 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tob_predicate_reuses_sob_math_and_preserves_the_pending_scene_call() {
+        let mut sob = b"SOB0".to_vec();
+        let relocations = [0u32, 1, 4, 793, 0, 0, 0, 0];
+        sob.extend((relocations.len() as u32 * 4).to_le_bytes());
+        sob.extend(relocations.into_iter().flat_map(u32::to_le_bytes));
+        sob.extend(
+            [20u32, 20, 5, 794, 0, 0, 1]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        let mut vm = Vm::open(&sob, None).unwrap();
+        assert!(matches!(
+            vm.advance(16).unwrap(),
+            Step::Calling(NativeCall { function: 793, .. })
+        ));
+        vm.write(Address::User(0), Word::Integer(88)).unwrap();
+
+        // Load an engine word, compare to 2, and write the inline result.
+        let words = [32u32, 0, 0, 45, 0, 2, 0, 31, 0, 0, 1];
+        let image: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let mut relocations = vec![1];
+        relocations.extend([4u32, 12].into_iter().flat_map(u32::to_le_bytes));
+        relocations.extend([0, 1]);
+        relocations.extend([36u32, 0].into_iter().flat_map(u32::to_le_bytes));
+        relocations.extend([0, 2]);
+        relocations.extend([8u32, 16, 24, 32].into_iter().flat_map(u32::to_le_bytes));
+        for value in [2, 3] {
+            vm.write(Address::Engine(12), Word::Integer(value)).unwrap();
+            assert_eq!(
+                vm.execute_tob_expression(TobProgram::expression(&image, &relocations))
+                    .unwrap(),
+                value == 2
+            );
+            assert_eq!(vm.read(Address::User(0)).unwrap(), Word::Integer(88));
+        }
+        vm.complete_call(Word::Integer(0)).unwrap();
+        assert!(matches!(vm.advance(16).unwrap(), Step::Finished));
+    }
 
     #[test]
     fn stack_supports_packed_native_strings_and_unaligned_references() {

@@ -13,7 +13,8 @@ pub use cci::{ConfigChoice, read_config_choices};
 pub use save::{SaveSlot, SaveSlotPreview, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
 pub use sob::{Bootstrap, ModuleKind, Relocation, Sob};
 pub use tob::{
-    Tob, TobCommand, TobOperand, TobQualifier, TobRecord, TobRecordKind, TobScene, TobSceneIndex,
+    Tob, TobCommand, TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind, TobScene,
+    TobSceneIndex,
 };
 
 pub use elg::{ElgImage, decode_elg};

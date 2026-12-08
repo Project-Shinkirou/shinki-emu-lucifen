@@ -18,12 +18,14 @@ mod platform;
 mod preferences;
 mod selection;
 mod slot_dialog;
+mod tob;
 mod translation;
 
 pub(crate) use translation::Translation;
 
 pub struct Host {
     game: Game,
+    tob_execution: Option<tob::TobExecution>,
     graphics: Graphics,
     menu: crate::menu::Menu,
     animations: crate::animation::Animations,
@@ -112,6 +114,7 @@ impl Host {
         };
         Ok(Self {
             game,
+            tob_execution: None,
             graphics: Graphics::open(system.width, system.height)?,
             menu: crate::menu::Menu::default(),
             animations: crate::animation::Animations::default(),
@@ -205,6 +208,14 @@ impl Host {
                 return Ok(Step::BudgetExhausted);
             }
             return Ok(Step::Yield);
+        }
+        if let Some(mut execution) = self.tob_execution.take() {
+            if execution.advance(self)? {
+                self.tob_execution = Some(execution);
+            } else {
+                self.game.vm_mut().complete_call(Word::Integer(0))?;
+            }
+            return Ok(Step::BudgetExhausted);
         }
         let step = self.game.advance(budget)?;
         if matches!(step, Step::Yield | Step::Finished) {
@@ -3301,7 +3312,9 @@ impl Host {
     }
 
     fn open_tob_scene(&mut self, call: NativeCall) -> io::Result<Step> {
-        use shinki_emu_lucifen_formats::{Tob, TobRecordKind, TobSceneIndex};
+        use shinki_emu_lucifen_formats::{
+            Tob, TobOperand, TobProgram, TobQualifier, TobRecordKind, TobSceneIndex,
+        };
 
         let name = self.resource_name(call, 1)?;
         let name = shinki_emu_lucifen_formats::member_key(&name)?;
@@ -3310,13 +3323,28 @@ impl Host {
             .assets_mut()
             .read(&format!("script/{name}.tob"), 16 * 1024 * 1024)?;
         let script = Tob::parse(&bytes)?;
-        let mut command_count = 0;
+        let mut boundaries = std::collections::BTreeSet::new();
         let mut choice_count = 0;
         for record in script.records() {
-            if let TobRecordKind::Command(command) = record?.kind {
-                let operands = command.operands()?;
-                choice_count += command.count_choice_entries(&operands)?;
-                command_count += 1;
+            let record = record?;
+            boundaries.insert(record.offset);
+            match record.kind {
+                TobRecordKind::Command(command) => {
+                    let operands = command.operands()?;
+                    choice_count += command.count_choice_entries(&operands)?;
+                    if let TobQualifier::Embedded { first, second } = command.qualifier {
+                        TobProgram::expression(first, second).relocations()?;
+                    }
+                    for operand in operands {
+                        if let TobOperand::Embedded { first, second } = operand {
+                            TobProgram::expression(first, second).relocations()?;
+                        }
+                    }
+                }
+                TobRecordKind::Statement { metadata, program } => {
+                    TobProgram::statement(metadata, program).relocations()?;
+                }
+                TobRecordKind::Text(_) => {}
             }
         }
         match self
@@ -3338,13 +3366,8 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "Lucifen TOB0 scenario {name} requires a runtime ({} labels, {command_count} commands)",
-                script.label_count(),
-            ),
-        ))
+        self.tob_execution = Some(tob::TobExecution::new(name, script.stream(), boundaries));
+        Ok(Step::BudgetExhausted)
     }
 
     fn bitmap_region(&self, call: NativeCall, parameter: usize) -> io::Result<Option<[i32; 4]>> {

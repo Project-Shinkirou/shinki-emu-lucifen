@@ -1,4 +1,4 @@
-use crate::sob::word;
+use crate::sob::{Relocation, RelocationTable, decode_relocations, word};
 use std::{collections::BTreeMap, io};
 
 /// The scene directory in SCRIPT/TGS_INIT.DAT gives each TOB its numeric
@@ -107,6 +107,36 @@ pub enum TobOperand<'a> {
     Embedded { first: &'a [u8], second: &'a [u8] },
 }
 
+/// Inline SOB wordcode and its relocation table. TOB expressions use one
+/// count byte per relocation group, while standalone statements use words.
+pub struct TobProgram<'a> {
+    pub image: &'a [u8],
+    relocations: &'a [u8],
+    table: RelocationTable,
+}
+
+impl<'a> TobProgram<'a> {
+    pub fn expression(image: &'a [u8], relocations: &'a [u8]) -> Self {
+        Self {
+            image,
+            relocations,
+            table: RelocationTable::TobExpression,
+        }
+    }
+
+    pub fn statement(image: &'a [u8], relocations: &'a [u8]) -> Self {
+        Self {
+            image,
+            relocations,
+            table: RelocationTable::TobStatement,
+        }
+    }
+
+    pub fn relocations(&self) -> io::Result<BTreeMap<u32, Relocation>> {
+        decode_relocations(self.relocations, self.image, self.table)
+    }
+}
+
 impl<'a> TobCommand<'a> {
     pub fn operands(&self) -> io::Result<Vec<TobOperand<'a>>> {
         let invalid = || {
@@ -189,6 +219,10 @@ impl<'a> Tob<'a> {
         word(self.labels, index.checked_mul(4)?).map(|position| position as usize)
     }
 
+    pub fn stream(&self) -> &'a [u8] {
+        self.commands
+    }
+
     pub fn records(&self) -> impl Iterator<Item = io::Result<TobRecord<'a>>> + use<'a> {
         let commands = self.commands;
         let mut offset = 0;
@@ -196,22 +230,35 @@ impl<'a> Tob<'a> {
             if offset > commands.len() {
                 return None;
             }
-            let bytes = &commands[offset..];
-            if bytes == [0] {
-                return None;
+            match TobRecord::read(commands, offset) {
+                Ok(Some((record, next))) => {
+                    offset = next;
+                    Some(Ok(record))
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    offset = commands.len() + 1;
+                    Some(Err(error))
+                }
             }
-            let Some((kind, length)) = read_record(bytes) else {
-                let error = io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid Lucifen TOB0 record at offset {offset}"),
-                );
-                offset = commands.len() + 1;
-                return Some(Err(error));
-            };
-            let record = TobRecord { offset, kind };
-            offset += length;
-            Some(Ok(record))
         })
+    }
+}
+
+impl<'a> TobRecord<'a> {
+    pub fn read(stream: &'a [u8], offset: usize) -> io::Result<Option<(Self, usize)>> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid Lucifen TOB0 record at offset {offset}"),
+            )
+        };
+        let bytes = stream.get(offset..).ok_or_else(invalid)?;
+        if bytes == [0] {
+            return Ok(None);
+        }
+        let (kind, length) = read_record(bytes).ok_or_else(invalid)?;
+        Ok(Some((Self { offset, kind }, offset + length)))
     }
 }
 

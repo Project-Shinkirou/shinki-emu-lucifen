@@ -49,44 +49,7 @@ impl<'a> Sob<'a> {
     }
 
     pub fn relocations(&self) -> io::Result<BTreeMap<u32, Relocation>> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid SOB relocation table");
-        let mut bytes = self.relocations;
-        let mut result = BTreeMap::new();
-        let kinds = [
-            Relocation::EngineVariable,
-            Relocation::NativeFunction,
-            Relocation::UserVariable,
-            Relocation::LibraryOffset,
-            Relocation::ImageOffset,
-        ];
-        for kind in kinds {
-            let count = word(bytes, 0).ok_or_else(invalid)? as usize;
-            let size = count.checked_mul(8).ok_or_else(invalid)?;
-            let (records, rest) = bytes[4..].split_at_checked(size).ok_or_else(invalid)?;
-            bytes = rest;
-            for record in records.chunks_exact(8) {
-                let offset = word(record, 0).unwrap();
-                let operand = word(record, 4).unwrap();
-                self.code_and_data
-                    .get(offset as usize..)
-                    .and_then(|body| body.get(..4))
-                    .ok_or_else(invalid)?;
-                let relocation = kind(operand);
-                if matches!(relocation, Relocation::ImageOffset(_)) {
-                    self.code_and_data
-                        .get(operand as usize..)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(invalid)?;
-                }
-                if result.insert(offset, relocation).is_some() {
-                    return Err(invalid());
-                }
-            }
-        }
-        if bytes != [0; 4] {
-            return Err(invalid());
-        }
-        Ok(result)
+        decode_relocations(self.relocations, self.code_and_data, RelocationTable::Sob)
     }
 
     // Archive setup compiles to paired set-key and mount calls. Read the
@@ -158,6 +121,63 @@ impl<'a> Sob<'a> {
         }
         Ok(keys)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RelocationTable {
+    Sob,
+    TobStatement,
+    TobExpression,
+}
+
+pub(crate) fn decode_relocations(
+    mut bytes: &[u8],
+    image: &[u8],
+    table: RelocationTable,
+) -> io::Result<BTreeMap<u32, Relocation>> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Lucifen relocation table",
+        )
+    };
+    let mut result = BTreeMap::new();
+    let kinds = [
+        Relocation::EngineVariable,
+        Relocation::NativeFunction,
+        Relocation::UserVariable,
+        Relocation::LibraryOffset,
+        Relocation::ImageOffset,
+    ];
+    for kind in kinds {
+        let (count, prefix) = match table {
+            RelocationTable::TobExpression => (*bytes.first().ok_or_else(invalid)? as usize, 1),
+            _ => (word(bytes, 0).ok_or_else(invalid)? as usize, 4),
+        };
+        let size = count.checked_mul(8).ok_or_else(invalid)?;
+        let (records, rest) = bytes[prefix..].split_at_checked(size).ok_or_else(invalid)?;
+        bytes = rest;
+        for record in records.chunks_exact(8) {
+            let offset = word(record, 0).unwrap();
+            let operand = word(record, 4).unwrap();
+            word(image, offset as usize).ok_or_else(invalid)?;
+            let relocation = kind(operand);
+            if matches!(relocation, Relocation::ImageOffset(_)) && operand as usize >= image.len() {
+                return Err(invalid());
+            }
+            if result.insert(offset, relocation).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    let trailer: &[u8] = match table {
+        RelocationTable::Sob => &[0; 4],
+        _ => &[],
+    };
+    if bytes != trailer {
+        return Err(invalid());
+    }
+    Ok(result)
 }
 
 pub(crate) fn word(bytes: &[u8], offset: usize) -> Option<u32> {
