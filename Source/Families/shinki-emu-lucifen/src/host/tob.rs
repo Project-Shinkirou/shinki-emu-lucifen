@@ -397,6 +397,10 @@ impl TobExecution {
                     return Ok(Progress::Wait);
                 }
             }
+            (57, [TobOperand::Integer(0 | 1)]) => {
+                host.stop_tob_background_motion();
+                host.stop_tob_background_wave();
+            }
             (
                 59,
                 [
