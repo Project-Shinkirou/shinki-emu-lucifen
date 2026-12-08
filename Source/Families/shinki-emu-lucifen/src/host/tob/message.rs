@@ -103,6 +103,13 @@ impl TobExecution {
 }
 
 impl Host {
+    pub(super) fn hide_tob_message(&mut self) {
+        if let Some(window) = self.tob_message {
+            self.graphics.show_texture(window.body, false);
+            self.graphics.show_texture(window.name, false);
+        }
+    }
+
     fn skip_tob_message(&self) -> bool {
         self.skip_key(false)
             && (self.application_options.get(4, 1).unwrap_or(0) == 0

@@ -24,6 +24,7 @@ enum WaitFor {
     Transition(i32),
     Motion(i32),
     Time { start: u32, duration: u32 },
+    MusicFade,
 }
 
 pub(super) struct TobExecution {
@@ -69,6 +70,15 @@ impl TobExecution {
                 }
                 WaitFor::Time { start, duration } => {
                     !host.skip_key(false) && host.timers.now().wrapping_sub(start) < duration
+                }
+                WaitFor::MusicFade => {
+                    let mut channels = host.channels.lock().unwrap();
+                    if host.skip_key(false) {
+                        channels.stop_music();
+                        false
+                    } else {
+                        channels.music_status(true) != 0
+                    }
                 }
             };
             if active {
@@ -706,6 +716,26 @@ impl TobExecution {
                     },
                 )?;
             }
+            (97, [TobOperand::Integer(ms)]) => {
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative fade to black duration"))?;
+                let duration = if duration == 0 { 1000 } else { duration };
+                let target = host.graphics.display();
+                self.discard_prepared_scene(host);
+                host.stop_tob_background_motion();
+                host.hide_tob_message();
+                if !host
+                    .graphics
+                    .set_background_color(target, [0, 0, 0, 255], 0)?
+                {
+                    return Err(self.unsupported(position, "invalid fade to black target"));
+                }
+                host.reset_tob_backdrop(None);
+                for slot in 0..host.tob_actors.len() {
+                    self.prepare_pose(host, slot, actors::ActorEdit::Hide);
+                }
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
+            }
             (
                 111,
                 [
@@ -820,6 +850,10 @@ impl TobExecution {
                     _ => return Err(self.unsupported(position, "music fade operand")),
                 };
                 play_cue_music(host, *track, duration, *repeat != 0)?;
+            }
+            (116, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
+                self.wait = Some(WaitFor::MusicFade);
+                return Ok(Progress::Wait);
             }
             (118, [TobOperand::Bytes(path), slot, TobOperand::Omitted, repeat]) => {
                 let slot = match slot {
@@ -1071,6 +1105,10 @@ fn scene_transform(effect: i32, a: i32, b: i32, c: i32) -> Option<TransitionTran
         6 => TransitionTransform::HorizontalBlur {
             cross: a != 0,
             radius: (b as u8).clamp(1, 127),
+        },
+        7 if (0..=3).contains(&a) && (0..=2).contains(&b) => TransitionTransform::Scroll {
+            direction: a as u8,
+            style: b as u8,
         },
         _ => return None,
     })
