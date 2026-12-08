@@ -25,11 +25,13 @@ pub(super) enum Progress {
 
 enum WaitFor {
     Transition(i32),
+    SkippableTransition(i32),
     Motion(i32),
     ActorMotions([Option<i32>; 5]),
     Time { start: u32, duration: u32 },
     MusicFade,
     SoundEffect(i32),
+    MessageFade { start: u32, duration: u32 },
 }
 
 pub(super) struct TobExecution {
@@ -71,6 +73,12 @@ impl TobExecution {
         if let Some(wait) = &self.wait {
             let active = match *wait {
                 WaitFor::Transition(target) => host.graphics.transition_active(target),
+                WaitFor::SkippableTransition(target) => {
+                    if host.skip_key(false) {
+                        host.graphics.finish_transition(target);
+                    }
+                    host.graphics.transition_active(target)
+                }
                 WaitFor::Motion(handle) => {
                     if host.skip_key(false) {
                         host.effects.stop(handle, &mut host.graphics);
@@ -107,6 +115,18 @@ impl TobExecution {
                         false
                     } else {
                         channels.playing(channel)
+                    }
+                }
+                WaitFor::MessageFade { start, duration } => {
+                    let elapsed = host.timers.now().wrapping_sub(start);
+                    if elapsed >= duration || host.skip_key(false) {
+                        host.hide_tob_message();
+                        host.set_tob_message_opacity(255);
+                        false
+                    } else {
+                        let fade = u64::from(elapsed) * 255 / u64::from(duration);
+                        host.set_tob_message_opacity(255 - fade as u8);
+                        true
                     }
                 }
             };
@@ -604,6 +624,24 @@ impl TobExecution {
                 )?;
             }
             (
+                60,
+                [
+                    TobOperand::Integer(ms),
+                    TobOperand::Integer(3),
+                    TobOperand::Integer(0),
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let duration = u32::try_from(*ms).map_err(|_| {
+                    self.unsupported(position, "invalid synchronous dissolve duration")
+                })?;
+                // The sibling eye catch requests this four-operand dissolve
+                // on the current scene and polls until completion.
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
+                self.wait = Some(WaitFor::SkippableTransition(host.graphics.display()));
+                return Ok(Progress::Wait);
+            }
+            (
                 61,
                 [
                     TobOperand::Integer(kind @ (0..=2)),
@@ -667,6 +705,19 @@ impl TobExecution {
                 host.stop_tob_noise();
                 if let Some(handle) = host.tob_particle_effect.take() {
                     host.effects.stop(handle, &mut host.graphics);
+                }
+            }
+            (
+                64,
+                [
+                    TobOperand::Omitted,
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let target = host.graphics.display();
+                if host.graphics.transition_active(target) {
+                    self.wait = Some(WaitFor::Transition(target));
+                    return Ok(Progress::Wait);
                 }
             }
             (71, [TobOperand::Integer(visible @ (0 | 1))]) => {
@@ -1291,6 +1342,22 @@ impl TobExecution {
             }
             (110, [TobOperand::Omitted | TobOperand::Integer(0 | 1)]) => {
                 host.stop_tob_quake();
+            }
+            (
+                113,
+                [
+                    TobOperand::Integer(0),
+                    TobOperand::Integer(ms),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "invalid message fade duration"))?;
+                self.wait = Some(WaitFor::MessageFade {
+                    start: host.timers.now(),
+                    duration,
+                });
+                return Ok(Progress::Wait);
             }
             (114, [TobOperand::Integer(0)]) => {
                 host.channels

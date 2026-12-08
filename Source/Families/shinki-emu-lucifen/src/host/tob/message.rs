@@ -120,6 +120,13 @@ impl Host {
         }
     }
 
+    pub(super) fn set_tob_message_opacity(&mut self, opacity: u8) {
+        if let Some(window) = self.tob_message {
+            self.graphics.texture_opacity(window.body, opacity);
+            self.graphics.texture_opacity(window.name, opacity);
+        }
+    }
+
     fn skip_tob_message(&self) -> bool {
         self.skip_key(false)
             && (self.application_options.get(4, 1).unwrap_or(0) == 0
