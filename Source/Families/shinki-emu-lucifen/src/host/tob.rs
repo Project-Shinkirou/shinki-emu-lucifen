@@ -23,13 +23,18 @@ pub(super) enum Progress {
     End,
 }
 
+enum WaitFor {
+    Transition(i32),
+    CharacterMotion(i32),
+}
+
 pub(super) struct TobExecution {
     name: String,
     stream: Box<[u8]>,
     boundaries: BTreeSet<usize>,
     offset: usize,
     pending_transition: Option<(u32, Option<TransitionTransform>)>,
-    transitioning: Option<i32>,
+    wait: Option<WaitFor>,
     line: message::Draft,
     line_stage: Option<message::LineStage>,
     choice: Option<choice::Draft>,
@@ -44,7 +49,7 @@ impl TobExecution {
             boundaries,
             offset: 0,
             pending_transition: None,
-            transitioning: None,
+            wait: None,
             line: message::Draft::default(),
             line_stage: None,
             choice: None,
@@ -55,11 +60,20 @@ impl TobExecution {
         if self.poll_line(host)? {
             return Ok(Progress::Wait);
         }
-        if let Some(target) = self.transitioning {
-            if host.graphics.transition_active(target) {
+        if let Some(wait) = &self.wait {
+            let active = match *wait {
+                WaitFor::Transition(target) => host.graphics.transition_active(target),
+                WaitFor::CharacterMotion(handle) => {
+                    if host.skip_key(false) {
+                        host.effects.stop(handle, &mut host.graphics);
+                    }
+                    host.effects.playing(handle)
+                }
+            };
+            if active {
                 return Ok(Progress::Wait);
             }
-            self.transitioning = None;
+            self.wait = None;
         }
         let position = self.offset;
         let Some((record, next)) = TobRecord::read(&self.stream, position)? else {
@@ -346,6 +360,22 @@ impl TobExecution {
                 })?;
                 self.move_actor(host, position, *slot as usize, path, duration)?;
             }
+            (
+                85,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Integer(1),
+                ],
+            ) => {
+                if let Some(motion) = host.tob_actors[*slot as usize].motion.take()
+                    && host.effects.playing(motion)
+                {
+                    self.wait = Some(WaitFor::CharacterMotion(motion));
+                    return Ok(Progress::Wait);
+                }
+            }
             (93, [TobOperand::Integer(ms)]) => {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
@@ -452,6 +482,18 @@ impl TobExecution {
                     })?;
                 play_cue_effect(host, &path, FIRST_SCENARIO_EFFECT_CHANNEL + slot, repeat)?;
             }
+            (121, [TobOperand::Omitted]) => {
+                host.channels
+                    .lock()
+                    .unwrap()
+                    .stop(FIRST_SCENARIO_EFFECT_CHANNEL);
+            }
+            (121, [TobOperand::Integer(slot @ (0..=3))]) => {
+                host.channels
+                    .lock()
+                    .unwrap()
+                    .stop(FIRST_SCENARIO_EFFECT_CHANNEL + slot);
+            }
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
         Ok(Progress::Continue)
@@ -489,10 +531,17 @@ impl TobExecution {
             .or(actor.visible)
             .ok_or_else(|| self.unsupported(position, "character movement without a pose"))?;
         let target = host.graphics.display();
+        // The sibling GAMEINIT reserves 2000 and 2006 for the foreground
+        // and background positions relative to the five character slots.
+        let front = host
+            .graphics
+            .sprite_move_priorities
+            .get_or_insert([2000, 2006])[0];
+        let priority = front.saturating_add(1 + slot as i32) as u32;
         if actor.staged.is_some()
             && host
                 .graphics
-                .attach_layer(target, texture, slot as u32, 0, false, false)
+                .attach_layer(target, texture, priority, 0, false, false)
                 != 0
         {
             return Err(self.unsupported(position, "invalid character layer"));
@@ -539,7 +588,7 @@ impl TobExecution {
         if status != 0 {
             return Err(self.unsupported(position, "invalid transition target"));
         }
-        self.transitioning = Some(display);
+        self.wait = Some(WaitFor::Transition(display));
         Ok(())
     }
 

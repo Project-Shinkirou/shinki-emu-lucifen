@@ -421,9 +421,13 @@ impl SpriteMotion {
                     fade = Some(token == b'i');
                     last_opacity = if token == b'i' { 255 } else { 0 };
                 }
-                b'f' | b'b' => {
+                b'f' | b'F' | b'b' | b'B' => {
                     input = tail;
-                    plane = if token == b'f' { 1 } else { 2 };
+                    plane = if token.eq_ignore_ascii_case(&b'f') {
+                        1
+                    } else {
+                        2
+                    };
                     last_plane = plane;
                 }
                 b'0'..=b'9' => {
