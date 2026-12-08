@@ -1,5 +1,5 @@
 use super::{Host, packed_rgb};
-use crate::effects::{HazeTiming, ParticleKind, ParticleSettings, ZoomSettings};
+use crate::effects::{HazeTiming, ParticleKind, ParticleSettings, QuakeSettings, ZoomSettings};
 use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
@@ -947,6 +947,86 @@ impl TobExecution {
                     },
                 )?;
             }
+            (
+                107,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    primary,
+                    overlay,
+                    TobOperand::Omitted,
+                ],
+            )
+            | (
+                108,
+                [
+                    TobOperand::Integer(x),
+                    TobOperand::Integer(y),
+                    TobOperand::Integer(_),
+                    TobOperand::Integer(ms),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    primary,
+                    overlay,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let [Some(primary), Some(overlay)] = [primary, overlay].map(plane_flag) else {
+                    return Err(self.unsupported(position, "invalid quake plane flags"));
+                };
+                let duration = match ms {
+                    -1 => u32::MAX,
+                    0 => 500,
+                    1.. => *ms as u32,
+                    _ => {
+                        return Err(self.unsupported(position, "invalid continuous quake duration"));
+                    }
+                };
+                let frequency = if opcode == 108 {
+                    let TobOperand::Integer(cycles) = &operands[2] else {
+                        unreachable!("periodic quake has an integer cycle count");
+                    };
+                    *cycles
+                } else {
+                    0
+                };
+                host.stop_tob_quake();
+                let quake = host.effects.start_quake(
+                    host.graphics.display(),
+                    QuakeSettings {
+                        duration,
+                        frequency,
+                        amplitude: [*x, *y],
+                        end_gain: 0.0,
+                        fill_edges: false,
+                        primary,
+                        overlay,
+                    },
+                    host.timers.now(),
+                    &mut host.graphics,
+                )?;
+                host.tob_quake = (quake != 0).then_some(quake);
+            }
+            (
+                109,
+                [
+                    TobOperand::Omitted,
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                if let Some(quake) = host.tob_quake.take()
+                    && host.effects.playing(quake)
+                {
+                    self.wait = Some(WaitFor::Motion(quake));
+                    return Ok(Progress::Wait);
+                }
+            }
+            (110, [TobOperand::Omitted | TobOperand::Integer(0 | 1)]) => {
+                host.stop_tob_quake();
+            }
             (114, [TobOperand::Integer(0)]) => {
                 host.channels
                     .lock()
@@ -1233,10 +1313,26 @@ impl TobExecution {
 }
 
 impl Host {
+    fn stop_tob_quake(&mut self) {
+        if let Some(quake) = self.tob_quake.take() {
+            self.effects.stop(quake, &mut self.graphics);
+        }
+    }
+
     fn stop_tob_background_motion(&mut self) {
         if let Some(handle) = self.tob_background_motion.take() {
             self.effects.stop(handle, &mut self.graphics);
         }
+    }
+}
+
+fn plane_flag(operand: &TobOperand<'_>) -> Option<bool> {
+    match operand {
+        TobOperand::TaggedInteger {
+            tag: 2,
+            value: flag @ (0 | 1),
+        } => Some(*flag != 0),
+        _ => backdrop::boolean_operand(operand),
     }
 }
 
