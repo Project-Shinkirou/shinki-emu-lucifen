@@ -422,6 +422,10 @@ pub(crate) struct SceneEffect {
 
 #[derive(Clone, Copy)]
 pub(crate) enum TransitionTransform {
+    ColorFlash {
+        color: [u8; 4],
+        rise_ms: u32,
+    },
     VerticalSplit {
         reverse: bool,
     },
@@ -500,6 +504,23 @@ struct Transition {
 
 impl Transition {
     fn blend(&self, source: &Surface, target: &mut Surface) {
+        if let Some(TransitionTransform::ColorFlash { color, rise_ms }) = self.transform {
+            let elapsed = self.transform_progress;
+            let (part, whole) = if elapsed <= rise_ms {
+                (elapsed, rise_ms)
+            } else {
+                (self.duration - elapsed, self.duration - rise_ms)
+            };
+            let weight = (u64::from(part) * 255 / u64::from(whole)) as u32;
+            for pixel in target.pixels.as_chunks_mut::<4>().0 {
+                for (channel, flash) in pixel.iter_mut().zip(color) {
+                    *channel =
+                        ((u32::from(*channel) * (255 - weight) + u32::from(flash) * weight + 127)
+                            / 255) as u8;
+                }
+            }
+            return;
+        }
         if let Some(TransitionTransform::ZoomFlip { mode, sampling }) = self.transform {
             self.blend_zoom_flip(source, target, mode, sampling);
             return;
@@ -2810,11 +2831,12 @@ impl Graphics {
         self.start_transition(target, peer, effect, now, None)
     }
 
-    pub(crate) fn fade_from_last_frame(
+    pub(crate) fn transition_to_current_scene(
         &mut self,
         target: i32,
         duration: u32,
         now: u32,
+        transform: Option<TransitionTransform>,
     ) -> io::Result<i32> {
         let destination = self.render_scene(target, 0, 0, false)?;
         self.start_transition(
@@ -2826,7 +2848,7 @@ impl Graphics {
                 mode: 0,
                 commit: false,
                 quake: None,
-                transform: None,
+                transform,
             },
             now,
             Some(destination),
@@ -2966,6 +2988,7 @@ impl Graphics {
             transition.progress = progress;
             if let Some(transform) = transition.transform {
                 let end = match transform {
+                    TransitionTransform::ColorFlash { .. } => u64::from(transition.duration),
                     TransitionTransform::VerticalSplit { .. } => 256,
                     TransitionTransform::RotateAxis { .. } => 256,
                     TransitionTransform::RotateCenter { .. } => 512,
@@ -4049,7 +4072,12 @@ mod tests {
         graphics
             .set_background_image(target, background, [1, 0], false)
             .unwrap();
-        assert_eq!(graphics.fade_from_last_frame(target, 100, 0).unwrap(), 0);
+        assert_eq!(
+            graphics
+                .transition_to_current_scene(target, 100, 0, None)
+                .unwrap(),
+            0
+        );
 
         let mut random = crate::random::Random::seeded(1);
         graphics.update_transitions(50, &mut random);
@@ -4061,6 +4089,44 @@ mod tests {
         graphics.update_transitions(100, &mut random);
         graphics.present_display().unwrap();
         assert_eq!(graphics.presented().unwrap().pixels(), red.repeat(2));
+    }
+
+    #[test]
+    fn scene_flash_reaches_its_color_and_restores_the_background() {
+        let mut graphics = Graphics::open(1, 1).unwrap();
+        let target = graphics.display();
+        let scene_color = [16, 24, 32, 255];
+        let flash_color = [192, 128, 64, 255];
+        graphics
+            .set_background_color(target, scene_color, 0)
+            .unwrap();
+        assert_eq!(
+            graphics
+                .transition_to_current_scene(
+                    target,
+                    198,
+                    0,
+                    Some(TransitionTransform::ColorFlash {
+                        color: flash_color,
+                        rise_ms: 132,
+                    }),
+                )
+                .unwrap(),
+            0
+        );
+
+        let mut random = crate::random::Random::seeded(1);
+        for (elapsed, color) in [
+            (0, scene_color),
+            (66, [104, 76, 48, 255]),
+            (132, flash_color),
+            (165, [104, 76, 48, 255]),
+            (198, scene_color),
+        ] {
+            graphics.update_transitions(elapsed, &mut random);
+            graphics.present_display().unwrap();
+            assert_eq!(graphics.presented().unwrap().pixels(), color);
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-use super::Host;
+use super::{Host, packed_rgb};
+use crate::graphics::TransitionTransform;
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
@@ -15,7 +16,7 @@ pub(super) struct TobExecution {
     stream: Box<[u8]>,
     boundaries: BTreeSet<usize>,
     offset: usize,
-    fade_duration_ms: u32,
+    pending_transition: Option<(u32, Option<TransitionTransform>)>,
     transitioning: Option<i32>,
 }
 
@@ -27,7 +28,7 @@ impl TobExecution {
             stream: stream.into(),
             boundaries,
             offset: 0,
-            fade_duration_ms: 0,
+            pending_transition: None,
             transitioning: None,
         }
     }
@@ -117,22 +118,7 @@ impl TobExecution {
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
-                let path = path.strip_suffix(&[0]).unwrap_or(path);
-                let path = encoding_rs::SHIFT_JIS
-                    .decode_without_bom_handling_and_without_replacement(path)
-                    .ok_or_else(|| {
-                        self.unsupported(position, "invalid background resource name")
-                    })?;
-                let image = host.game.assets_mut().read(&path, 64 * 1024 * 1024)?;
-                let display = host.graphics.display();
-                let bitmap = host.graphics.load(&image)?;
-                let installed = host
-                    .graphics
-                    .set_background_image(display, bitmap, [0, 0], false);
-                host.graphics.free(bitmap);
-                if !installed? {
-                    return Err(self.unsupported(position, "invalid background target"));
-                }
+                self.load_background(host, position, path)?;
             }
             (
                 35,
@@ -141,7 +127,7 @@ impl TobExecution {
                     TobOperand::TaggedInteger { tag: 2, value: 1 },
                 ],
             ) => {
-                let [blue, green, red, _] = color.to_le_bytes();
+                let [red, green, blue] = packed_rgb(*color as u32);
                 let display = host.graphics.display();
                 if !host
                     .graphics
@@ -164,23 +150,68 @@ impl TobExecution {
                 }
             }
             (93, [TobOperand::Integer(ms)]) => {
-                self.fade_duration_ms = u32::try_from(*ms)
+                let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
+                self.pending_transition = Some((duration, None));
             }
             (91, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
-                let display = host.graphics.display();
-                let duration = std::mem::take(&mut self.fade_duration_ms);
-                if duration == 0 {
-                    host.graphics.present_display()?;
-                } else {
-                    let status =
-                        host.graphics
-                            .fade_from_last_frame(display, duration, host.timers.now())?;
-                    if status != 0 {
-                        return Err(self.unsupported(position, "invalid background fade target"));
+                let (duration, transform) = self.pending_transition.take().unwrap_or_default();
+                self.transition(host, position, duration, transform)?;
+                return Ok(Progress::Wait);
+            }
+            (
+                101,
+                [
+                    TobOperand::Bytes(path),
+                    TobOperand::Integer(86),
+                    TobOperand::Integer(ms),
+                    TobOperand::Integer(reverse @ (0 | 1)),
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                let duration = u32::try_from(*ms)
+                    .map_err(|_| self.unsupported(position, "negative transform duration"))?;
+                self.load_background(host, position, path)?;
+                self.pending_transition = Some((
+                    duration,
+                    Some(TransitionTransform::VerticalSplit {
+                        reverse: *reverse != 0,
+                    }),
+                ));
+            }
+            (
+                111,
+                [
+                    duration,
+                    TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: color,
+                    },
+                ],
+            ) => {
+                let duration = match duration {
+                    TobOperand::Omitted => 600,
+                    TobOperand::Integer(ms) if *ms >= 0 => {
+                        // The sibling scripts split the duration into four parts in
+                        // and two out, using 600 ms if the input is below six.
+                        if *ms < 6 { 600 } else { *ms as u32 }
                     }
-                    self.transitioning = Some(display);
-                }
+                    _ => return Err(self.unsupported(position, "flash duration")),
+                };
+                let unit = duration / 6;
+                let [red, green, blue] = packed_rgb(*color as u32);
+                self.transition(
+                    host,
+                    position,
+                    unit * 6,
+                    Some(TransitionTransform::ColorFlash {
+                        color: [red, green, blue, 255],
+                        rise_ms: unit * 4,
+                    }),
+                )?;
                 return Ok(Progress::Wait);
             }
             (114, [TobOperand::Integer(0)]) => {
@@ -227,6 +258,48 @@ impl TobExecution {
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
         Ok(Progress::Continue)
+    }
+
+    fn load_background(&self, host: &mut Host, position: usize, path: &[u8]) -> io::Result<()> {
+        let path = path.strip_suffix(&[0]).unwrap_or(path);
+        let path = encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(path)
+            .ok_or_else(|| self.unsupported(position, "invalid background resource name"))?;
+        let image = host.game.assets_mut().read(&path, 64 * 1024 * 1024)?;
+        let display = host.graphics.display();
+        let bitmap = host.graphics.load(&image)?;
+        let installed = host
+            .graphics
+            .set_background_image(display, bitmap, [0, 0], false);
+        host.graphics.free(bitmap);
+        if !installed? {
+            return Err(self.unsupported(position, "invalid background target"));
+        }
+        Ok(())
+    }
+
+    fn transition(
+        &mut self,
+        host: &mut Host,
+        position: usize,
+        duration: u32,
+        transform: Option<TransitionTransform>,
+    ) -> io::Result<()> {
+        if duration == 0 {
+            return host.graphics.present_display();
+        }
+        let display = host.graphics.display();
+        let status = host.graphics.transition_to_current_scene(
+            display,
+            duration,
+            host.timers.now(),
+            transform,
+        )?;
+        if status != 0 {
+            return Err(self.unsupported(position, "invalid transition target"));
+        }
+        self.transitioning = Some(display);
+        Ok(())
     }
 
     fn jump(&mut self, position: usize, target: i32) -> io::Result<()> {
