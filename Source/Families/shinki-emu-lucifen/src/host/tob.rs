@@ -5,9 +5,11 @@ use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord
 use std::{collections::BTreeSet, io};
 
 mod actors;
+mod backdrop;
 mod choice;
 mod message;
 pub(super) use actors::Actor;
+pub(super) use backdrop::Backdrop;
 pub(super) use message::MessageWindow;
 
 const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
@@ -230,6 +232,35 @@ impl TobExecution {
                 {
                     return Err(self.unsupported(position, "invalid background target"));
                 }
+                host.reset_tob_backdrop(None);
+            }
+            (
+                37,
+                [
+                    TobOperand::Integer(tone @ (0..=4)),
+                    horizontal,
+                    vertical,
+                    letterbox,
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let [Some(horizontal), Some(vertical), Some(letterbox)] =
+                    [horizontal, vertical, letterbox].map(backdrop::boolean_operand)
+                else {
+                    return Err(self.unsupported(position, "invalid background filter flags"));
+                };
+                host.set_tob_backdrop_appearance(*tone, horizontal, vertical, letterbox)?;
+            }
+            (
+                38,
+                [
+                    TobOperand::Integer(radius),
+                    TobOperand::TaggedInteger { tag: 2, value: 1 },
+                ],
+            ) => {
+                let radius = u32::try_from(*radius)
+                    .map_err(|_| self.unsupported(position, "negative background blur radius"))?;
+                host.set_tob_backdrop_blur(radius)?;
             }
             (
                 39,
@@ -726,12 +757,16 @@ impl TobExecution {
         let display = host.graphics.display();
         let bitmap = host.graphics.load(&image)?;
         host.stop_tob_background_motion();
-        let installed = host
+        match host
             .graphics
-            .set_background_image(display, bitmap, [0, 0], false);
-        host.graphics.free(bitmap);
-        if !installed? {
-            return Err(self.unsupported(position, "invalid background target"));
+            .set_background_image(display, bitmap, [0, 0], false)
+        {
+            Ok(true) => host.reset_tob_backdrop(Some(bitmap)),
+            result => {
+                host.graphics.free(bitmap);
+                result?;
+                return Err(self.unsupported(position, "invalid background target"));
+            }
         }
         Ok(())
     }

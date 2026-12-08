@@ -1384,6 +1384,20 @@ impl Graphics {
         )
     }
 
+    pub(crate) fn replace_background_image(&mut self, target: i32, source: i32) -> bool {
+        let Some(image) = self.surfaces.get(&source) else {
+            return false;
+        };
+        let Some(background) = self.backgrounds.get_mut(&target) else {
+            return false;
+        };
+        background.source = source;
+        background.image = image.clone();
+        background.transformed = None;
+        self.dirty = true;
+        true
+    }
+
     pub(crate) fn transform_background(
         &mut self,
         target: i32,
