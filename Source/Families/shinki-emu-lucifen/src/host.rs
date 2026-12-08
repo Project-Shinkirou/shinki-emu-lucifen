@@ -921,6 +921,9 @@ impl Host {
             56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
                 let selector = self.arg(call, 0)?.integer()?;
                 match selector {
+                    // In a TOB statement the staff-roll script handles input
+                    // itself. There is no queued native launcher command.
+                    0 if self.game.vm().tob_statement_running() => 0,
                     8 => {
                         // The unlock script resets presentation state before its prompt.
                         self.graphics.hide_dialog_frame();
