@@ -35,32 +35,46 @@ impl TobExecution {
             return Err(self.unsupported(position, detail));
         };
         let operands = command.operands()?;
-        if let TobQualifier::Embedded { first, second } = command.qualifier
-            && !host
+        let condition = match command.qualifier {
+            TobQualifier::None => true,
+            TobQualifier::Words([variable, expected]) => {
+                host.game.vm().tob_variable(variable)? == expected as i32
+            }
+            TobQualifier::Embedded { first, second } => host
                 .game
                 .vm_mut()
-                .execute_tob_expression(TobProgram::expression(first, second))?
-        {
+                .execute_tob_expression(TobProgram::expression(first, second))?,
+        };
+        if !condition {
             return Ok(true);
         }
         match (command.opcode, operands.as_slice()) {
-            (0, [TobOperand::Integer(target)])
-                if matches!(command.qualifier, TobQualifier::Embedded { .. }) =>
-            {
-                let offset = usize::try_from(*target)
-                    .ok()
-                    .filter(|offset| self.boundaries.contains(offset))
+            (0 | 3, [TobOperand::Integer(target)])
+            | (
+                8,
+                [
+                    TobOperand::TaggedInteger {
+                        tag: 255,
+                        value: target,
+                    },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                self.jump(position, *target)?;
+            }
+            (8, [TobOperand::Omitted, TobOperand::Bytes(name)]) => {
+                let name = name.strip_suffix(&[0]).unwrap_or(name);
+                let name = encoding_rs::SHIFT_JIS
+                    .decode_without_bom_handling_and_without_replacement(name)
                     .ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
-                            format!(
-                                "Lucifen TOB0 scene {} has an invalid branch at {position}",
-                                self.name
-                            ),
+                            "invalid Lucifen TOB scenario name",
                         )
                     })?;
-                self.offset = offset;
+                *self = host.load_tob_scene(&name)?;
             }
+            (9, [TobOperand::Omitted, TobOperand::Omitted]) => return Ok(false),
             (4, [TobOperand::Embedded { first, second }])
                 if matches!(command.qualifier, TobQualifier::None) =>
             {
@@ -76,9 +90,41 @@ impl TobExecution {
                 host.slot_chapter.fill(0);
                 host.slot_chapter[..limit].copy_from_slice(&caption[..limit]);
             }
+            (
+                115,
+                [
+                    TobOperand::Integer(track),
+                    fade,
+                    TobOperand::Integer(repeat),
+                ],
+            ) => {
+                let duration = match fade {
+                    TobOperand::Omitted => 0,
+                    TobOperand::Integer(value) => u32::try_from(*value)
+                        .map_err(|_| self.unsupported(position, "negative music fade"))?,
+                    _ => return Err(self.unsupported(position, "music fade operand")),
+                };
+                play_cue_music(host, *track, duration, *repeat != 0)?;
+            }
             (opcode, _) => return Err(self.unsupported(position, &format!("command {opcode}"))),
         }
         Ok(true)
+    }
+
+    fn jump(&mut self, position: usize, target: i32) -> io::Result<()> {
+        self.offset = usize::try_from(target)
+            .ok()
+            .filter(|offset| self.boundaries.contains(offset))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Lucifen TOB0 scene {} has an invalid branch at {position}",
+                        self.name
+                    ),
+                )
+            })?;
+        Ok(())
     }
 
     fn unsupported(&self, offset: usize, detail: &str) -> io::Error {
@@ -90,4 +136,32 @@ impl TobExecution {
             ),
         )
     }
+}
+
+fn play_cue_music(host: &mut Host, track: i32, fade_ms: u32, repeat: bool) -> io::Result<()> {
+    if track == 0 {
+        let mut channels = host.channels.lock().unwrap();
+        if fade_ms == 0 {
+            channels.stop_music();
+        } else {
+            channels.fade_out_music(fade_ms);
+        }
+        return Ok(());
+    }
+    let name = format!("bgm/bgm{track:02}");
+    if host.play_music(format!("{name}.ogg"), None, repeat, fade_ms, None)? == 2
+        && host.play_music(
+            format!("{name}b.ogg"),
+            Some(format!("{name}a.ogg")),
+            repeat,
+            fade_ms,
+            None,
+        )? == 2
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Lucifen TOB0 music cue {track} has no playable track"),
+        ));
+    }
+    Ok(())
 }

@@ -2660,46 +2660,12 @@ impl Host {
                     None
                 };
                 let name = self.resource_name(call, index)?;
-                if self
-                    .channels
-                    .lock()
-                    .unwrap()
-                    .music_is_playing(&name, intro_name.as_deref())
-                {
-                    return Ok(Some(Word::Integer(-1)));
-                }
-                let bytes = match self.game.assets_mut().read(&name, 64 * 1024 * 1024) {
-                    Ok(bytes) => bytes,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return Ok(Some(Word::Integer(2)));
-                    }
-                    Err(error) => return Err(error),
-                };
-                let intro = if let Some(name) = intro_name {
-                    match self.game.assets_mut().read(&name, 64 * 1024 * 1024) {
-                        Ok(bytes) => Some((name, bytes)),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            return Ok(Some(Word::Integer(2)));
-                        }
-                        Err(error) => return Err(error),
-                    }
-                } else {
-                    None
-                };
-                let source = crate::sound::MusicSource {
-                    name,
-                    bytes: &bytes,
-                    intro: intro
-                        .as_ref()
-                        .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
-                }
-                .open(&self.audio_control.stop);
                 let fade_ms = if call.function != 650 {
                     self.arg(call, 0)?.integer()?.max(0) as u32
                 } else {
                     0
                 };
-                if call.function == 657 {
+                let crossfade = if call.function == 657 {
                     let explicit = mode != 0xffff && self.arg(call, 4)?.integer()? != 0xffff;
                     let (overlap, volume) = if explicit {
                         (
@@ -2709,21 +2675,15 @@ impl Host {
                     } else {
                         (fade_ms, -1)
                     };
-                    self.channels.lock().unwrap().crossfade_music(
-                        source,
-                        mode != 0,
-                        crate::sound::Crossfade {
-                            duration: fade_ms,
-                            overlap,
-                            volume,
-                        },
-                    )
+                    Some(crate::sound::Crossfade {
+                        duration: fade_ms,
+                        overlap,
+                        volume,
+                    })
                 } else {
-                    self.channels
-                        .lock()
-                        .unwrap()
-                        .play_music(source, mode != 0, fade_ms)
-                }
+                    None
+                };
+                self.play_music(name, intro_name, mode != 0, fade_ms, crossfade)?
             }
             651 => {
                 self.channels.lock().unwrap().stop_music();
@@ -3312,12 +3272,69 @@ impl Host {
     }
 
     fn open_tob_scene(&mut self, call: NativeCall) -> io::Result<Step> {
+        let name = self.resource_name(call, 1)?;
+        self.tob_execution = Some(self.load_tob_scene(&name)?);
+        Ok(Step::BudgetExhausted)
+    }
+
+    fn play_music(
+        &mut self,
+        name: String,
+        intro_name: Option<String>,
+        repeat: bool,
+        fade_ms: u32,
+        crossfade: Option<crate::sound::Crossfade>,
+    ) -> io::Result<i32> {
+        if self
+            .channels
+            .lock()
+            .unwrap()
+            .music_is_playing(&name, intro_name.as_deref())
+        {
+            return Ok(-1);
+        }
+        let read =
+            |host: &mut Self, name: &str| host.game.assets_mut().read(name, 64 * 1024 * 1024);
+        let bytes = match read(self, &name) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(2),
+            Err(error) => return Err(error),
+        };
+        let intro = match intro_name {
+            Some(name) => match read(self, &name) {
+                Ok(bytes) => Some((name, bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(2),
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let source = crate::sound::MusicSource {
+            name,
+            bytes: &bytes,
+            intro: intro
+                .as_ref()
+                .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
+        }
+        .open(&self.audio_control.stop);
+        let mut channels = self.channels.lock().unwrap();
+        Ok(match crossfade {
+            Some(transition) => channels.crossfade_music(source, repeat, transition),
+            None => channels.play_music(source, repeat, fade_ms),
+        })
+    }
+
+    fn load_tob_scene(&mut self, name: &str) -> io::Result<tob::TobExecution> {
         use shinki_emu_lucifen_formats::{
             Tob, TobOperand, TobProgram, TobQualifier, TobRecordKind, TobSceneIndex,
         };
 
-        let name = self.resource_name(call, 1)?;
-        let name = shinki_emu_lucifen_formats::member_key(&name)?;
+        let name = shinki_emu_lucifen_formats::member_key(name)?;
+        if name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid Lucifen TOB scenario name",
+            ));
+        }
         let bytes = self
             .game
             .assets_mut()
@@ -3366,8 +3383,7 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        self.tob_execution = Some(tob::TobExecution::new(name, script.stream(), boundaries));
-        Ok(Step::BudgetExhausted)
+        Ok(tob::TobExecution::new(name, script.stream(), boundaries))
     }
 
     fn bitmap_region(&self, call: NativeCall, parameter: usize) -> io::Result<Option<[i32; 4]>> {

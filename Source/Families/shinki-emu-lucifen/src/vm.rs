@@ -188,6 +188,16 @@ impl Vm {
         }
     }
 
+    pub(crate) fn tob_variable(&self, id: u32) -> io::Result<i32> {
+        let id = id as usize;
+        let variable = *self
+            .variables
+            .get(id)
+            .ok_or_else(|| invalid("unknown Lucifen TOB variable"))?;
+        self.read(self.variable_destination(id, variable)?)?
+            .integer()
+    }
+
     fn variable_matches(variable: Variable, persistence: u8, storage: u8) -> bool {
         (storage == 0 || variable.storage == storage - 1)
             && (!(1..=3).contains(&persistence) || variable.persistence == persistence - 1)
