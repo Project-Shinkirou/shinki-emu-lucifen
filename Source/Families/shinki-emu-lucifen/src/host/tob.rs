@@ -603,9 +603,7 @@ impl TobExecution {
                     TobOperand::TaggedInteger { tag: 2, value: -1 },
                 ],
             ) => {
-                for slot in 0..host.tob_actors.len() {
-                    self.prepare_pose(host, slot, actors::ActorEdit::Hide);
-                }
+                self.prepare_hide_all_actors(host);
             }
             (
                 81,
@@ -831,9 +829,7 @@ impl TobExecution {
                     return Err(self.unsupported(position, "invalid fade to black target"));
                 }
                 host.reset_tob_backdrop(None);
-                for slot in 0..host.tob_actors.len() {
-                    self.prepare_pose(host, slot, actors::ActorEdit::Hide);
-                }
+                self.prepare_hide_all_actors(host);
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
             }
             (
@@ -900,6 +896,28 @@ impl TobExecution {
                 let edit = self.read_pose_edit(host, position, pose, *anchor)?;
                 self.discard_prepared_scene(host);
                 self.prepare_pose(host, slot, edit);
+                self.transition(host, position, SceneEffect::crossfade(duration))?;
+            }
+            (
+                104,
+                [
+                    duration,
+                    TobOperand::TaggedInteger { tag: 2, value: -1 },
+                    TobOperand::TaggedInteger { tag: 2, value: 32 },
+                    TobOperand::TaggedInteger { tag: 2, value: -1 },
+                ],
+            ) => {
+                let duration = match duration {
+                    TobOperand::Omitted | TobOperand::Integer(0) => 300,
+                    TobOperand::Integer(ms) if *ms > 0 => *ms as u32,
+                    _ => {
+                        return Err(self.unsupported(position, "character clear dissolve duration"));
+                    }
+                };
+                // The sibling's clear-and-dissolve routine keeps the
+                // backdrop and runs asynchronously, with -1 selecting crossfade.
+                self.discard_prepared_scene(host);
+                self.prepare_hide_all_actors(host);
                 self.transition(host, position, SceneEffect::crossfade(duration))?;
             }
             (

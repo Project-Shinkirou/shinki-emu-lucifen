@@ -111,6 +111,12 @@ impl TobExecution {
         }
     }
 
+    pub(super) fn prepare_hide_all_actors(&mut self, host: &mut Host) {
+        for slot in 0..host.tob_actors.len() {
+            self.prepare_pose(host, slot, ActorEdit::Hide);
+        }
+    }
+
     pub(super) fn prepare_actor_order(&mut self, slot: usize, back: bool) {
         self.prepared_scene
             .get_or_insert_with(PreparedScene::default)
