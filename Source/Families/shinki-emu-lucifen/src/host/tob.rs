@@ -4,18 +4,13 @@ use crate::graphics::{BitmapTarget, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
+mod actors;
 mod choice;
 mod message;
+pub(super) use actors::Actor;
 pub(super) use message::MessageWindow;
 
 const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Actor {
-    staged: Option<i32>,
-    visible: Option<i32>,
-    motion: Option<i32>,
-}
 
 pub(super) enum Progress {
     Continue,
@@ -33,7 +28,7 @@ pub(super) struct TobExecution {
     stream: Box<[u8]>,
     boundaries: BTreeSet<usize>,
     offset: usize,
-    pending_transition: Option<(u32, Option<TransitionTransform>)>,
+    prepared_scene: Option<actors::PreparedScene>,
     wait: Option<WaitFor>,
     line: message::Draft,
     line_stage: Option<message::LineStage>,
@@ -48,7 +43,7 @@ impl TobExecution {
             stream: stream.into(),
             boundaries,
             offset: 0,
-            pending_transition: None,
+            prepared_scene: None,
             wait: None,
             line: message::Draft::default(),
             line_stage: None,
@@ -77,6 +72,7 @@ impl TobExecution {
         }
         let position = self.offset;
         let Some((record, next)) = TobRecord::read(&self.stream, position)? else {
+            self.discard_prepared_scene(host);
             return Ok(Progress::End);
         };
         self.offset = next;
@@ -133,9 +129,14 @@ impl TobExecution {
                             "invalid Lucifen TOB scenario name",
                         )
                     })?;
-                *self = host.load_tob_scene(&name)?;
+                let scene = host.load_tob_scene(&name)?;
+                self.discard_prepared_scene(host);
+                *self = scene;
             }
-            (9, [TobOperand::Omitted, TobOperand::Omitted]) => return Ok(Progress::End),
+            (9, [TobOperand::Omitted, TobOperand::Omitted]) => {
+                self.discard_prepared_scene(host);
+                return Ok(Progress::End);
+            }
             (12, [TobOperand::Integer(id)]) => {
                 let id = u32::try_from(*id)
                     .map_err(|_| self.unsupported(position, "negative line number"))?;
@@ -338,33 +339,27 @@ impl TobExecution {
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Bytes(pose),
                     TobOperand::Integer(-1) | TobOperand::TaggedInteger { tag: 2, value: -1 },
-                    TobOperand::Integer(0),
+                    TobOperand::Integer(0) | TobOperand::TaggedInteger { tag: 2, value: 0 },
                     TobOperand::Omitted,
                 ],
             ) => {
-                let pose = pose.strip_suffix(&[0]).unwrap_or(pose);
-                if pose.is_empty()
-                    || !pose
-                        .iter()
-                        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                {
-                    return Err(self.unsupported(position, "invalid character pose name"));
-                }
-                let pose = std::str::from_utf8(pose).expect("ASCII pose name");
-                let image = host
-                    .game
-                    .assets_mut()
-                    .read(&format!("chr/{pose}.elg"), 64 * 1024 * 1024)?;
-                let bitmap = host.graphics.load(&image)?;
-                let (x, y) = host.graphics.surface(bitmap)?.origin;
-                let texture =
-                    host.graphics
-                        .texture_from_surface(bitmap, None, [i32::from(x), i32::from(y)]);
-                host.graphics.free(bitmap);
-                let texture = texture?;
-                if let Some(old) = host.tob_actors[*slot as usize].staged.replace(texture) {
-                    host.graphics.free_texture(old);
-                }
+                self.load_live_pose(host, position, *slot as usize, pose)?;
+            }
+            (
+                73,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    pose @ (TobOperand::Bytes(_) | TobOperand::Omitted),
+                    TobOperand::Integer(anchor @ (-1..=2))
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: anchor @ (-1..=2),
+                    },
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                self.prepare_pose(host, position, *slot as usize, pose, *anchor)?;
             }
             (
                 76,
@@ -400,6 +395,16 @@ impl TobExecution {
                     .texture_move(texture, position[0], position[1], false);
             }
             (
+                79,
+                [
+                    TobOperand::Integer(slot @ (0..=4)),
+                    TobOperand::Integer(1) | TobOperand::TaggedInteger { tag: 2, value: 1 },
+                    TobOperand::Omitted,
+                ],
+            ) => {
+                self.prepare_back_order(*slot as usize);
+            }
+            (
                 81,
                 [
                     TobOperand::Integer(slot @ (0..=4)),
@@ -433,14 +438,22 @@ impl TobExecution {
                     return Ok(Progress::Wait);
                 }
             }
+            (90, []) => {
+                self.discard_prepared_scene(host);
+                self.prepared_scene = Some(actors::PreparedScene::default());
+            }
             (93, [TobOperand::Integer(ms)]) => {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative background fade duration"))?;
-                self.pending_transition = Some((duration, None));
+                self.transition(host, position, duration, None)?;
             }
             (91, [TobOperand::TaggedInteger { tag: 2, value: 1 }]) => {
-                let (duration, transform) = self.pending_transition.take().unwrap_or_default();
-                self.transition(host, position, duration, transform)?;
+                let target = host.graphics.display();
+                if host.graphics.transition_active(target) {
+                    self.wait = Some(WaitFor::Transition(target));
+                } else {
+                    host.graphics.present_display()?;
+                }
                 return Ok(Progress::Wait);
             }
             (
@@ -459,12 +472,14 @@ impl TobExecution {
                 let duration = u32::try_from(*ms)
                     .map_err(|_| self.unsupported(position, "negative transform duration"))?;
                 self.load_background(host, position, path)?;
-                self.pending_transition = Some((
+                self.transition(
+                    host,
+                    position,
                     duration,
                     Some(TransitionTransform::VerticalSplit {
                         reverse: *reverse != 0,
                     }),
-                ));
+                )?;
             }
             (
                 111,
@@ -496,6 +511,7 @@ impl TobExecution {
                         rise_ms: unit * 4,
                     }),
                 )?;
+                self.wait = Some(WaitFor::Transition(host.graphics.display()));
                 return Ok(Progress::Wait);
             }
             (114, [TobOperand::Integer(0)]) => {
@@ -633,6 +649,7 @@ impl TobExecution {
         duration: u32,
         transform: Option<TransitionTransform>,
     ) -> io::Result<()> {
+        self.apply_prepared_scene(host)?;
         if duration == 0 {
             return host.graphics.present_display();
         }
@@ -646,7 +663,6 @@ impl TobExecution {
         if status != 0 {
             return Err(self.unsupported(position, "invalid transition target"));
         }
-        self.wait = Some(WaitFor::Transition(display));
         Ok(())
     }
 

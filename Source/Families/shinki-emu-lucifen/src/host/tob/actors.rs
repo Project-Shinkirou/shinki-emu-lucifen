@@ -1,0 +1,207 @@
+use super::{Host, TobExecution, actor_position};
+use shinki_emu_lucifen_formats::TobOperand;
+use std::io;
+
+const BACK_ACTOR_PRIORITY: u32 = 2005;
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::host) struct Actor {
+    pub(super) staged: Option<i32>,
+    pub(super) visible: Option<i32>,
+    pub(super) motion: Option<i32>,
+}
+
+enum ActorEdit {
+    Pose { bitmap: i32, anchor: i32 },
+    Hide,
+}
+
+#[derive(Default)]
+pub(super) struct PreparedScene {
+    actors: [Option<ActorEdit>; 5],
+    back_order: Vec<usize>,
+}
+
+impl ActorEdit {
+    fn release(self, host: &mut Host) {
+        if let Self::Pose { bitmap, .. } = self {
+            host.graphics.free(bitmap);
+        }
+    }
+}
+
+impl PreparedScene {
+    fn release(self, host: &mut Host) {
+        for actor in self.actors.into_iter().flatten() {
+            actor.release(host);
+        }
+    }
+}
+
+impl TobExecution {
+    fn load_pose(&self, host: &mut Host, position: usize, pose: &[u8]) -> io::Result<i32> {
+        let pose = pose.strip_suffix(&[0]).unwrap_or(pose);
+        if pose.is_empty()
+            || !pose
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return Err(self.unsupported(position, "invalid character pose name"));
+        }
+        let pose = std::str::from_utf8(pose).expect("ASCII pose name");
+        let image = host
+            .game
+            .assets_mut()
+            .read(&format!("chr/{pose}.elg"), 64 * 1024 * 1024)?;
+        host.graphics.load(&image)
+    }
+
+    pub(super) fn load_live_pose(
+        &self,
+        host: &mut Host,
+        position: usize,
+        slot: usize,
+        pose: &[u8],
+    ) -> io::Result<()> {
+        let bitmap = self.load_pose(host, position, pose)?;
+        let (x, y) = host.graphics.surface(bitmap)?.origin;
+        let texture =
+            host.graphics
+                .texture_from_surface(bitmap, None, [i32::from(x), i32::from(y)]);
+        host.graphics.free(bitmap);
+        if let Some(old) = host.tob_actors[slot].staged.replace(texture?) {
+            host.graphics.free_texture(old);
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_pose(
+        &mut self,
+        host: &mut Host,
+        position: usize,
+        slot: usize,
+        pose: &TobOperand<'_>,
+        anchor: i32,
+    ) -> io::Result<()> {
+        let edit = match pose {
+            TobOperand::Bytes(pose) => ActorEdit::Pose {
+                bitmap: self.load_pose(host, position, pose)?,
+                anchor,
+            },
+            TobOperand::Omitted => ActorEdit::Hide,
+            _ => return Err(self.unsupported(position, "invalid prepared pose")),
+        };
+        let scene = self
+            .prepared_scene
+            .get_or_insert_with(PreparedScene::default);
+        if let Some(old) = scene.actors[slot].replace(edit) {
+            old.release(host);
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_back_order(&mut self, slot: usize) {
+        let order = &mut self
+            .prepared_scene
+            .get_or_insert_with(PreparedScene::default)
+            .back_order;
+        order.retain(|&item| item != slot);
+        order.push(slot);
+    }
+
+    pub(super) fn discard_prepared_scene(&mut self, host: &mut Host) {
+        if let Some(scene) = self.prepared_scene.take() {
+            scene.release(host);
+        }
+    }
+
+    pub(super) fn apply_prepared_scene(&mut self, host: &mut Host) -> io::Result<()> {
+        let Some(mut scene) = self.prepared_scene.take() else {
+            return Ok(());
+        };
+        let target = host.graphics.display();
+        for slot in 0..scene.actors.len() {
+            if let Some(edit) = scene.actors[slot].take() {
+                let result = host.apply_tob_actor_edit(target, slot, &edit);
+                edit.release(host);
+                if let Err(error) = result {
+                    scene.release(host);
+                    return Err(error);
+                }
+            }
+        }
+        for slot in scene.back_order {
+            if let Some(texture) = host.tob_actors[slot].visible {
+                host.graphics
+                    .move_layer(target, texture, BACK_ACTOR_PRIORITY, false, true);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Host {
+    fn apply_tob_actor_edit(
+        &mut self,
+        target: i32,
+        slot: usize,
+        edit: &ActorEdit,
+    ) -> io::Result<()> {
+        let actor = &mut self.tob_actors[slot];
+        if let Some(motion) = actor.motion.take() {
+            self.effects.stop(motion, &mut self.graphics);
+        }
+        if let Some(staged) = actor.staged.take() {
+            self.graphics.free_texture(staged);
+        }
+        let ActorEdit::Pose { bitmap, anchor } = *edit else {
+            if let Some(texture) = actor.visible.take() {
+                self.graphics.free_texture(texture);
+            }
+            return Ok(());
+        };
+        let image = self.graphics.surface(bitmap)?;
+        let origin = [i32::from(image.origin.0), i32::from(image.origin.1)];
+        let viewport = [self.system.width as i32, self.system.height as i32];
+        let mut position = actor_position(viewport, origin, image.width as i32, anchor, false);
+        if let Some(texture) = actor.visible
+            && let Some(previous) = self.graphics.sprite_geometry(texture)
+        {
+            if anchor == -1 {
+                position = std::array::from_fn(|axis| {
+                    origin[axis].saturating_add(
+                        previous.position[axis].saturating_sub(previous.origin[axis]),
+                    )
+                });
+            }
+            if self
+                .graphics
+                .rebind_texture(texture, bitmap, Some((None, position)))?
+                == 0
+            {
+                return Ok(());
+            }
+        }
+        let texture = self.graphics.texture_from_surface(bitmap, None, position)?;
+        let priority = self
+            .graphics
+            .sprite_move_priorities
+            .get_or_insert([2000, 2006])[0];
+        let priority = priority.saturating_add(1 + slot as i32) as u32;
+        if self
+            .graphics
+            .attach_layer(target, texture, priority, 0, false, false)
+            != 0
+        {
+            self.graphics.free_texture(texture);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid prepared character layer",
+            ));
+        }
+        if let Some(old) = actor.visible.replace(texture) {
+            self.graphics.free_texture(old);
+        }
+        Ok(())
+    }
+}
