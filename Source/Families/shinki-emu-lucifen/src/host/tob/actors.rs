@@ -27,7 +27,15 @@ pub(super) struct PreparedScene {
 
 enum PreparedPlacement {
     Position(usize, String),
-    Order { slot: usize, back: bool },
+    Anchor {
+        slot: usize,
+        edge: i32,
+        outside: bool,
+    },
+    Order {
+        slot: usize,
+        back: bool,
+    },
 }
 
 impl ActorEdit {
@@ -182,6 +190,17 @@ impl TobExecution {
             .push(PreparedPlacement::Position(slot, path));
     }
 
+    pub(super) fn prepare_actor_anchor(&mut self, slot: usize, edge: i32, outside: bool) {
+        self.prepared_scene
+            .get_or_insert_with(PreparedScene::default)
+            .placement
+            .push(PreparedPlacement::Anchor {
+                slot,
+                edge,
+                outside,
+            });
+    }
+
     pub(super) fn discard_prepared_scene(&mut self, host: &mut Host) {
         if let Some(scene) = self.prepared_scene.take() {
             scene.release(host);
@@ -208,6 +227,18 @@ impl TobExecution {
                 PreparedPlacement::Position(slot, path) => {
                     host.place_prepared_actor(slot, &path)?
                 }
+                PreparedPlacement::Anchor {
+                    slot,
+                    edge,
+                    outside,
+                } => {
+                    if !host.place_tob_actor_on_edge(slot, edge, outside) {
+                        return Err(self.unsupported(
+                            self.offset,
+                            "prepared character positioning without a pose",
+                        ));
+                    }
+                }
                 PreparedPlacement::Order { slot, back } => {
                     if let Some(texture) = host.tob_actors[slot].visible {
                         let priority = if back {
@@ -226,6 +257,31 @@ impl TobExecution {
 }
 
 impl Host {
+    pub(super) fn place_tob_actor_on_edge(
+        &mut self,
+        slot: usize,
+        edge: i32,
+        outside: bool,
+    ) -> bool {
+        let actor = &self.tob_actors[slot];
+        let Some(texture) = actor.staged.or(actor.visible) else {
+            return false;
+        };
+        let Some(image) = self.graphics.bitmap(BitmapTarget::Texture(texture)) else {
+            return false;
+        };
+        // The sibling position routine adds the bitmap origin to the viewport anchor.
+        let (x, y) = image.origin;
+        let [x, y] = actor_position(
+            [self.system.width as i32, self.system.height as i32],
+            [i32::from(x), i32::from(y)],
+            image.width as i32,
+            edge,
+            outside,
+        );
+        self.graphics.texture_move(texture, x, y, false)
+    }
+
     fn place_prepared_actor(&mut self, slot: usize, path: &str) -> io::Result<()> {
         let actor = &mut self.tob_actors[slot];
         let Some(texture) = actor.visible else {

@@ -3,7 +3,7 @@ use crate::effects::{
     BackgroundTransformPath, HazeTiming, NoiseSettings, ParticleKind, ParticleSettings,
     QuakeSettings, ZoomSettings,
 };
-use crate::graphics::{BitmapTarget, SceneEffect, TransitionQuake, TransitionTransform};
+use crate::graphics::{SceneEffect, TransitionQuake, TransitionTransform};
 use shinki_emu_lucifen_formats::{TobOperand, TobProgram, TobQualifier, TobRecord, TobRecordKind};
 use std::{collections::BTreeSet, io};
 
@@ -758,32 +758,21 @@ impl TobExecution {
                     TobOperand::Integer(slot @ (0..=4)),
                     TobOperand::Integer(edge @ (0..=2)),
                     TobOperand::Integer(outside @ (0 | 1)),
-                    TobOperand::Integer(0),
+                    prepared @ (TobOperand::Integer(0 | 1)
+                    | TobOperand::TaggedInteger {
+                        tag: 2,
+                        value: 0 | 1,
+                    }),
                     TobOperand::Omitted,
                 ],
             ) => {
-                let actor = &host.tob_actors[*slot as usize];
-                let texture = actor.staged.or(actor.visible).ok_or_else(|| {
-                    self.unsupported(position, "character positioning without a pose")
-                })?;
-                let image = host
-                    .graphics
-                    .bitmap(BitmapTarget::Texture(texture))
-                    .ok_or_else(|| {
-                        self.unsupported(position, "invalid character position target")
-                    })?;
-                // The sibling position routine adds the original bitmap
-                // origin after calculating the viewport-relative anchor.
-                let (x, y) = image.origin;
-                let position = actor_position(
-                    [host.system.width as i32, host.system.height as i32],
-                    [i32::from(x), i32::from(y)],
-                    image.width as i32,
-                    *edge,
-                    *outside != 0,
-                );
-                host.graphics
-                    .texture_move(texture, position[0], position[1], false);
+                let slot = *slot as usize;
+                let outside = *outside != 0;
+                if plane_flag(prepared) == Some(true) {
+                    self.prepare_actor_anchor(slot, *edge, outside);
+                } else if !host.place_tob_actor_on_edge(slot, *edge, outside) {
+                    return Err(self.unsupported(position, "character positioning without a pose"));
+                }
             }
             (
                 78 | 79,
