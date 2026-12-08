@@ -1,6 +1,8 @@
-use super::{Draw, Surface};
+use super::{Draw, Surface, sprite_pivot};
 use roukaku_byte_source::OwnedByteBuffer;
-use roukaku_media_core::{BlendMode, OwnedPixelBuffer, RectI, SceneCommand, TextureFrame};
+use roukaku_media_core::{
+    BlendMode, OwnedPixelBuffer, RectI, SceneCommand, TextureFrame, Transform2D,
+};
 use roukaku_platform::SceneFrame;
 use shinki_emu_abi::{
     Extent, GPU_ASSET_FILTER_ALPHA_SAFE, GPU_ASSET_FILTER_OPAQUE, GPU_MAX_IMAGE_BYTES,
@@ -189,8 +191,34 @@ fn prepare_scene<'a>(
             if filtering && draw.transient {
                 transient.insert(draw.image.pixels().as_ptr() as usize);
             }
+            let rotated = draw.turns.fract() != 0.0;
+            if rotated {
+                // The runtime composes pushed matrices after the canvas transform.
+                // Rotate around the sprite's logical pivot in raster coordinates.
+                let stage = canvas.logical_to_raster_transform();
+                let [x, y] = sprite_pivot(draw.destination).map(|axis| axis as f32);
+                let [px, py] = [stage.m11 * x + stage.tx, stage.m22 * y + stage.ty];
+                let (sin, cos) = (draw.turns.fract() as f32 * std::f32::consts::TAU).sin_cos();
+                let m12 = sin * stage.m22 / stage.m11;
+                let m21 = -sin * stage.m11 / stage.m22;
+                commands.push(SceneCommand::PushTransform {
+                    transform: Transform2D {
+                        m11: cos,
+                        m12,
+                        m21,
+                        m22: cos,
+                        tx: px - cos * px - m21 * py,
+                        ty: py - m12 * px - cos * py,
+                    },
+                });
+                sources.push(None);
+            }
             commands.push(command);
             sources.push(Some(source));
+            if rotated {
+                commands.push(SceneCommand::PopTransform);
+                sources.push(None);
+            }
         }
     }
     commands.extend([SceneCommand::PopTransform, SceneCommand::PopClip]);
@@ -272,6 +300,40 @@ fn prepare_scene<'a>(
 mod tests {
     use super::*;
     use roukaku_media_core::Extent2D;
+
+    #[test]
+    fn a_rotated_sprite_emits_a_scoped_transform_in_raster_coordinates() {
+        let canvas = StageCanvas::new(Extent2D::new(12, 12), Extent2D::new(24, 24)).unwrap();
+        let image = Arc::new(Surface::empty(2, 3).unwrap());
+        let mut draw = Draw::image(&image, [4, 3], Some(255));
+        draw.turns = 0.25;
+        let commands = prepare_scene(
+            &mut SceneTextureResidency::default(),
+            canvas,
+            [&draw].into_iter(),
+            false,
+            |_, _, _, _, _| Ok(false),
+        )
+        .unwrap();
+        let mut transforms = commands.iter().filter_map(|command| {
+            if let SceneCommand::PushTransform { transform } = command {
+                Some(*transform)
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            transforms.next(),
+            Some(canvas.logical_to_raster_transform())
+        );
+        let rotation = transforms.next().unwrap();
+        assert!(transforms.next().is_none());
+        assert!(rotation.m11.abs() < 0.000_001);
+        assert!((rotation.m12 - 1.0).abs() < 0.000_001);
+        assert!((rotation.m21 + 1.0).abs() < 0.000_001);
+        assert!((rotation.tx - 22.0).abs() < 0.000_01);
+        assert!((rotation.ty - 2.0).abs() < 0.000_01);
+    }
 
     #[test]
     fn reordered_layers_reuse_resident_assets_and_release_removed_layers() {

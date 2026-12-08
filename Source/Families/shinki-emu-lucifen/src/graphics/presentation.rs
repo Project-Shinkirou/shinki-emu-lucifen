@@ -1,5 +1,6 @@
 use super::{
-    BackgroundRotation, Graphics, MOVE_CURSOR_DOTS, Surface, Texture, draw_scaled_texture,
+    BackgroundRotation, Graphics, MOVE_CURSOR_DOTS, Surface, Texture, draw_rotated_texture,
+    draw_scaled_texture, sprite_pivot,
 };
 use roukaku_media_core::Extent2D;
 use shinki_emu_abi::Extent;
@@ -91,6 +92,7 @@ pub(super) struct Draw {
     opacity: Option<u8>,
     filtered: bool,
     transient: bool,
+    turns: f64,
 }
 
 impl Draw {
@@ -107,6 +109,7 @@ impl Draw {
             opacity,
             filtered: false,
             transient: false,
+            turns: 0.0,
         }
     }
 
@@ -125,6 +128,7 @@ impl Draw {
             filtered: (texture.stretch.is_some() || texture.scale != 1.0)
                 && texture.sampling & 0x0f != 0,
             transient: false,
+            turns: texture.turns,
         }
     }
 
@@ -140,6 +144,18 @@ impl Draw {
     }
 
     fn paint(&self, output: &mut Surface, position: [i32; 2], size: [i32; 2]) {
+        if self.turns.fract() != 0.0 {
+            draw_rotated_texture(
+                &self.image,
+                output,
+                self.source,
+                [position[0], position[1], size[0], size[1]],
+                self.opacity,
+                self.filtered,
+                self.turns,
+            );
+            return;
+        }
         if i64::from(size[0]) == self.source[2] - self.source[0]
             && i64::from(size[1]) == self.source[3] - self.source[1]
         {
@@ -340,6 +356,7 @@ mod tests {
                     sampling: 0,
                     stretch: None,
                     scale: 1.0,
+                    turns: 0.0,
                 },
             );
             graphics.layers.insert(

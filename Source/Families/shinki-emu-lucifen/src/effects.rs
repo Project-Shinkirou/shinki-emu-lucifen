@@ -288,6 +288,7 @@ pub(crate) struct SpritePlacement {
     pub(crate) opacity: i32,
     pub(crate) plane: i32,
     pub(crate) scale: Option<f64>,
+    pub(crate) turns: Option<f64>,
     amplitude: [i32; 2],
     phase: [i32; 2],
 }
@@ -299,6 +300,7 @@ impl SpritePlacement {
             opacity: -1,
             plane: 0,
             scale: None,
+            turns: None,
             amplitude: [0, 0],
             phase: [0, 0],
         };
@@ -337,6 +339,9 @@ impl SpritePlacement {
                             .filter(|scale| *scale > 0.0)
                             .ok_or_else(invalid)?,
                     );
+                }
+                b'R' => {
+                    placement.turns = Some(decimal_prefix(&mut input)?.ok_or_else(invalid)?);
                 }
                 b'l' => placement.position = [anchor_x - width / 4, anchor_y],
                 b'r' => placement.position = [anchor_x + width / 4, anchor_y],
@@ -395,6 +400,7 @@ struct SpriteStep {
     fade: Option<[u8; 2]>,
     plane: i32,
     scale: [f64; 2],
+    turns: [f64; 2],
 }
 
 struct SpriteMotion {
@@ -407,6 +413,7 @@ struct SpriteMotion {
     opacity: i32,
     plane: i32,
     scale: f64,
+    turns: f64,
     period: u64,
     repeat: bool,
     repeat_through: Option<u64>,
@@ -467,8 +474,10 @@ impl SpriteMotion {
                     let position = geometry.position;
                     let placement = SpritePlacement::parse(segment, geometry)?;
                     let scale = [geometry.scale, placement.scale.unwrap_or(geometry.scale)];
+                    let turns = [geometry.turns, placement.turns.unwrap_or(geometry.turns)];
                     geometry.position = placement.position;
                     geometry.scale = scale[1];
+                    geometry.turns = turns[1];
                     let pending_fade = fade.take();
                     let fade = if placement.opacity >= 0 {
                         let start = u8::try_from(last_opacity).unwrap_or(initial_opacity);
@@ -492,6 +501,7 @@ impl SpriteMotion {
                         fade,
                         plane: std::mem::take(&mut plane),
                         scale,
+                        turns,
                     });
                 }
             }
@@ -513,6 +523,7 @@ impl SpriteMotion {
                 fade,
                 plane,
                 scale: [geometry.scale; 2],
+                turns: [geometry.turns; 2],
             });
         }
         let period = steps.iter().map(|step| step.motion.milliseconds).sum();
@@ -526,6 +537,7 @@ impl SpriteMotion {
             opacity: last_opacity,
             plane: last_plane,
             scale: geometry.scale,
+            turns: geometry.turns,
             period,
             repeat,
             repeat_through: None,
@@ -565,18 +577,18 @@ impl SpriteMotion {
             let position = step.motion.position(time);
             let [x, y] = self.position_in_cycle(position, cycle);
             graphics.texture_move(self.texture, x, y, false);
-            if step.scale[0] != step.scale[1] {
+            let (scale, turns) = if step.scale[0] != step.scale[1] || step.turns[0] != step.turns[1]
+            {
                 let progress = step
                     .motion
                     .ease
                     .progress(time as f64 / step.motion.milliseconds as f64);
-                graphics.scale_sprite(
-                    self.texture,
-                    step.scale[0] + (step.scale[1] - step.scale[0]) * progress,
-                );
+                let lerp = |[start, end]: [f64; 2]| start + (end - start) * progress;
+                (lerp(step.scale), lerp(step.turns))
             } else {
-                graphics.scale_sprite(self.texture, step.scale[0]);
-            }
+                (step.scale[0], step.turns[0])
+            };
+            graphics.transform_sprite(self.texture, scale, turns);
             if let Some([start, end]) = step.fade {
                 let delta = i64::from(end) - i64::from(start);
                 let opacity =
@@ -595,7 +607,7 @@ impl SpriteMotion {
     fn finish_in_cycle(&self, graphics: &mut Graphics, cycle: u64) {
         let [x, y] = self.position_in_cycle(self.end, cycle);
         graphics.texture_move(self.texture, x, y, false);
-        graphics.scale_sprite(self.texture, self.scale);
+        graphics.transform_sprite(self.texture, self.scale, self.turns);
         if self.opacity >= 0 {
             graphics.texture_opacity(self.texture, self.opacity as u8);
         }
@@ -635,7 +647,7 @@ fn sprite_segment_tail(mut input: &[u8]) -> io::Result<&[u8]> {
                 input = rest;
                 unsigned(&mut input)?;
             }
-            b'Z' => {
+            b'Z' | b'R' => {
                 input = rest;
                 decimal_prefix(&mut input)?.ok_or_else(invalid)?;
             }
@@ -2400,6 +2412,32 @@ mod tests {
         assert_eq!(graphics.texture_bounds(sprite), Some([11, 19, 13, 23]));
         effects.tick(200, &mut graphics, &mut random);
         assert_eq!(graphics.texture_bounds(sprite), Some([10, 15, 14, 23]));
+        assert!(!effects.playing(motion));
+    }
+
+    #[test]
+    fn sprite_rotation_keeps_the_bottom_anchor_and_restores_the_original_pixels() {
+        let mut graphics = Graphics::open(12, 12).unwrap();
+        let image = graphics.create(2, 3).unwrap();
+        graphics.fill(image, Some([0, 0, 1, 1]), [255, 0, 0, 255]);
+        let sprite = graphics.texture_from_surface(image, None, [4, 3]).unwrap();
+        graphics.attach_layer(graphics.display(), sprite, 0, 0, false, false);
+        let mut effects = Effects::default();
+        let mut random = Random::seeded(0);
+        let motion = effects
+            .start_sprite(sprite, "a1 100 R0.25 100 R0", 100, 0, &mut graphics)
+            .unwrap();
+        effects.tick(100, &mut graphics, &mut random);
+        graphics.present_display().unwrap();
+        let red_at = |graphics: &Graphics, x: usize, y: usize| {
+            graphics.presented().unwrap().pixels()[(y * 12 + x) * 4]
+        };
+        assert_eq!(red_at(&graphics, 7, 5), 255);
+        assert_eq!(red_at(&graphics, 4, 3), 0);
+        effects.tick(200, &mut graphics, &mut random);
+        graphics.present_display().unwrap();
+        assert_eq!(red_at(&graphics, 4, 3), 255);
+        assert_eq!(red_at(&graphics, 7, 5), 0);
         assert!(!effects.playing(motion));
     }
 

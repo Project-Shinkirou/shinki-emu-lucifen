@@ -244,6 +244,7 @@ struct Texture {
     sampling: u8,
     stretch: Option<([i32; 2], [i32; 2])>,
     scale: f64,
+    turns: f64,
 }
 
 impl Texture {
@@ -254,6 +255,24 @@ impl Texture {
     }
 
     fn draw(&self, image: &Surface, surface: &mut Surface, offset: [i32; 2]) {
+        if self.turns.fract() != 0.0 {
+            let ([x, y], [width, height]) = self.placement();
+            draw_rotated_texture(
+                image,
+                surface,
+                self.source_region(),
+                [
+                    x.saturating_add(offset[0]),
+                    y.saturating_add(offset[1]),
+                    width,
+                    height,
+                ],
+                Some(self.opacity),
+                self.sampling & 0x0f != 0,
+                self.turns,
+            );
+            return;
+        }
         if self.stretch.is_some() || self.scale != 1.0 {
             let (position, size) = self.placement();
             let position = std::array::from_fn(|axis| position[axis].saturating_add(offset[axis]));
@@ -360,6 +379,7 @@ pub(crate) struct SpriteGeometry {
     pub(crate) origin: [i32; 2],
     pub(crate) viewport: [i32; 2],
     pub(crate) scale: f64,
+    pub(crate) turns: f64,
 }
 
 #[derive(Default)]
@@ -1833,6 +1853,7 @@ impl Graphics {
             sampling: 0,
             stretch: None,
             scale: 1.0,
+            turns: 0.0,
             position,
             blend: 2,
             opacity: 255,
@@ -1866,6 +1887,7 @@ impl Graphics {
             sampling: 0,
             stretch: None,
             scale: 1.0,
+            turns: 0.0,
             position,
             blend,
             opacity: 255,
@@ -2096,14 +2118,16 @@ impl Graphics {
             origin: [i32::from(x), i32::from(y)],
             viewport: [surface.width as i32, surface.height as i32],
             scale: texture.scale,
+            turns: texture.turns,
         })
     }
 
-    pub(crate) fn scale_sprite(&mut self, id: i32, scale: f64) {
+    pub(crate) fn transform_sprite(&mut self, id: i32, scale: f64, turns: f64) {
         if let Some(texture) = self.textures.get_mut(&id)
-            && texture.scale != scale
+            && (texture.scale != scale || texture.turns != turns)
         {
             texture.scale = scale;
+            texture.turns = turns;
             self.dirty |= self.layers.contains_key(&id);
         }
     }
@@ -2155,6 +2179,18 @@ impl Graphics {
         };
         let image = self.texture_image(texture);
         let ([left, top], [width, height]) = texture.placement();
+        let (x, y) = if texture.turns.fract() != 0.0 {
+            let [px, py] = sprite_pivot([left, top, width, height]);
+            let (sin, cos) = (texture.turns.fract() * std::f64::consts::TAU).sin_cos();
+            let dx = f64::from(x) + 0.5 - px;
+            let dy = f64::from(y) + 0.5 - py;
+            (
+                (px + dx * cos + dy * sin).floor() as i32,
+                (py - dx * sin + dy * cos).floor() as i32,
+            )
+        } else {
+            (x, y)
+        };
         let [src_left, src_top, src_right, src_bottom] = texture.source_region();
         let x = i64::from(x) - i64::from(left);
         let y = i64::from(y) - i64::from(top);
@@ -3693,6 +3729,98 @@ fn draw_scaled_texture(
                 mix(target, rgba, opacity);
             } else {
                 target.copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+fn sprite_pivot([x, y, width, height]: [i32; 4]) -> [f64; 2] {
+    [
+        f64::from(x) + f64::from(width) * 0.5,
+        f64::from(y) + f64::from(height),
+    ]
+}
+
+fn draw_rotated_texture(
+    source: &Surface,
+    target: &mut Surface,
+    region: [i64; 4],
+    destination: [i32; 4],
+    opacity: Option<u8>,
+    filtered: bool,
+    turns: f64,
+) {
+    let [left, top, width, height] = destination.map(f64::from);
+    let lengths = [region[2] - region[0], region[3] - region[1]];
+    if width <= 0.0
+        || height <= 0.0
+        || lengths.iter().any(|&length| length <= 0)
+        || opacity == Some(0)
+    {
+        return;
+    }
+    let [px, py] = sprite_pivot(destination);
+    let (sin, cos) = (turns.fract() * std::f64::consts::TAU).sin_cos();
+    let mut limits = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for x in [left - px, left + width - px] {
+        for y in [top - py, top + height - py] {
+            let rx = px + x * cos - y * sin;
+            let ry = py + x * sin + y * cos;
+            limits[0] = limits[0].min(rx);
+            limits[1] = limits[1].min(ry);
+            limits[2] = limits[2].max(rx);
+            limits[3] = limits[3].max(ry);
+        }
+    }
+    let [x0, y0] = [
+        limits[0].floor().max(0.0) as usize,
+        limits[1].floor().max(0.0) as usize,
+    ];
+    let [x1, y1] = [
+        limits[2].ceil().min(f64::from(target.width)) as usize,
+        limits[3].ceil().min(f64::from(target.height)) as usize,
+    ];
+    let extent = [i64::from(source.width), i64::from(source.height)];
+    let sample = |fraction: f64, axis: usize| {
+        if !(0.0..1.0).contains(&fraction) {
+            return None;
+        }
+        let length = lengths[axis];
+        let point = fraction * length as f64;
+        let (first, last, weight) = if filtered {
+            let point = (point - 0.5).clamp(0.0, (length - 1) as f64);
+            let first = point as i64 + region[axis];
+            let last = (first + 1).min(region[axis + 2] - 1).min(extent[axis] - 1);
+            (first, last, (point.fract() * 256.0) as u32)
+        } else {
+            let index = point as i64 + region[axis];
+            (index, index, 0)
+        };
+        (0..extent[axis])
+            .contains(&first)
+            .then_some((first as usize, last as usize, weight))
+    };
+    for y in y0..y1 {
+        let dy = y as f64 + 0.5 - py;
+        for x in x0..x1 {
+            let dx = x as f64 + 0.5 - px;
+            let u = (px + dx * cos + dy * sin - left) / width;
+            let v = (py - dx * sin + dy * cos - top) / height;
+            let (Some(horizontal), Some(vertical)) = (sample(u, 0), sample(v, 1)) else {
+                continue;
+            };
+            let color = interpolate_pixel(source, horizontal, vertical);
+            let index = (y * target.width as usize + x) * 4;
+            let pixel = &mut target.pixels[index..index + 4];
+            if let Some(opacity) = opacity {
+                mix(pixel, color, opacity);
+            } else {
+                pixel.copy_from_slice(&color);
             }
         }
     }

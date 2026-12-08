@@ -296,9 +296,11 @@ impl Host {
         let placement = SpritePlacement::parse(path, geometry)?;
         let [x, y] = placement.position;
         self.graphics.texture_move(texture, x, y, false);
-        if let Some(scale) = placement.scale {
-            self.graphics.scale_sprite(texture, scale);
-        }
+        self.graphics.transform_sprite(
+            texture,
+            placement.scale.unwrap_or(geometry.scale),
+            placement.turns.unwrap_or(geometry.turns),
+        );
         if placement.opacity >= 0 {
             self.graphics
                 .texture_opacity(texture, placement.opacity as u8);
