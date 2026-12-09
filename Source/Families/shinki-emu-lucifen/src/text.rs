@@ -5,11 +5,47 @@ use roukaku_text::{
     UnicodeRange, WrapPolicy,
 };
 use shinki_emu_sdk::TextScene;
-use std::{io, sync::Arc};
+use std::{borrow::Cow, io, sync::Arc};
 
 const JP: &str = "Noto Sans JP";
 const SC: &str = "Noto Sans SC";
 pub(crate) const FAMILIES: [&str; 2] = [JP, SC];
+
+pub(crate) fn decode_ui_text<'a>(
+    bytes: &'a [u8],
+    encoding: &'static encoding_rs::Encoding,
+) -> Cow<'a, str> {
+    use encoding_rs::{GBK, SHIFT_JIS};
+
+    let (preferred, malformed) = encoding.decode_without_bom_handling(bytes);
+    if encoding == GBK
+        && let Some(japanese) = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)
+        && japanese
+            .split(|ch| !('ぁ'..='ゖ').contains(&ch))
+            .any(|run| run.chars().take(4).count() == 4)
+    {
+        // Original title scripts can supply CP932 prompts in a GBK session.
+        // A run of full-width hiragana distinguishes these from GBK UI text.
+        return japanese;
+    }
+    if encoding == SHIFT_JIS
+        && (malformed
+            || preferred
+                .chars()
+                .any(|ch| ('\u{e000}'..='\u{f8ff}').contains(&ch)))
+        && !preferred.chars().any(|ch| ('ぁ'..='ヺ').contains(&ch))
+        && let Some(chinese) = GBK.decode_without_bom_handling_and_without_replacement(bytes)
+        && chinese
+            .chars()
+            .filter(|ch| ('\u{3400}'..='\u{9fff}').contains(ch))
+            .take(2)
+            .count()
+            == 2
+    {
+        return chinese;
+    }
+    preferred
+}
 
 #[derive(Clone)]
 pub(crate) struct Font {
@@ -245,4 +281,23 @@ fn layout_error(error: roukaku_media_core::MediaError) -> io::Error {
         roukaku_media_core::MediaError::Message(message) => message,
     };
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_ui_text;
+    use encoding_rs::{GBK, SHIFT_JIS};
+
+    #[test]
+    fn legacy_ui_prompts_can_use_a_different_encoding_from_the_story() {
+        let japanese = "画面を閉じます。\nよろしいですか？";
+        let chinese = "结束游戏。\n是否？";
+        let raw_japanese = SHIFT_JIS.encode(japanese).0;
+        let raw_chinese = GBK.encode(chinese).0;
+        assert_eq!(decode_ui_text(&raw_japanese, GBK), japanese);
+        assert_eq!(decode_ui_text(&raw_japanese, SHIFT_JIS), japanese);
+        assert_eq!(decode_ui_text(&raw_chinese, GBK), chinese);
+        assert_eq!(decode_ui_text(&raw_chinese, SHIFT_JIS), chinese);
+        assert_eq!(decode_ui_text(b"OK", GBK), "OK");
+    }
 }

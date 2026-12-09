@@ -4898,7 +4898,7 @@ impl Host {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let value = self.decode_text(&bytes).into_owned();
+        let value = crate::text::decode_ui_text(&bytes, self.text_encoding).into_owned();
         if self.text.is_none() {
             self.text = Some(Text::open(self.text_encoding == encoding_rs::GBK)?);
         }
@@ -4957,7 +4957,7 @@ impl Host {
         let Some(font) = font.filter(|id| self.fonts.contains_key(id)) else {
             return Ok(2);
         };
-        let value = self.decode_text(&raw).into_owned();
+        let value = crate::text::decode_ui_text(&raw, self.text_encoding).into_owned();
         self.draw_surface_text(surface, x, y, font, value, 0)?;
         Ok(0)
     }
