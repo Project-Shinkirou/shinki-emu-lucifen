@@ -16,11 +16,11 @@ version = "0.1.0"
 encoding_rs = "0.8.42"
 kira = { version = "=0.12.5", default-features = false }
 object = { version = "0.40.0", default-features = false, features = ["read"] }
-roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
-roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
-roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
-roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
-roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
+roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
+roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
+roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
+roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
+roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shinki-emu-abi = { path = "../CoreKit/Source/FamilyApi/shinki-emu-abi" }
