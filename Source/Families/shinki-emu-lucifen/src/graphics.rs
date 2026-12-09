@@ -320,6 +320,8 @@ struct Background {
     transformed: Option<Arc<Surface>>,
     pivot: [i32; 2],
     rotation: BackgroundRotation,
+    // A scene exchange moves the background together with its active waves.
+    warps: BTreeMap<i32, BackgroundWarp>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -993,7 +995,6 @@ pub struct Graphics {
     backgrounds: BTreeMap<i32, Background>,
     hidden_passes: BTreeMap<i32, HiddenPasses>,
     manual_refresh: BTreeSet<i32>,
-    background_warps: BTreeMap<i32, BackgroundWarp>,
     scene_offsets: BTreeMap<i32, SceneOffset>,
     layer_order: i64,
     pub(crate) sprite_move_priorities: Option<[i32; 2]>,
@@ -1195,8 +1196,6 @@ impl Graphics {
             .retain(|target, _| self.surfaces.contains_key(target));
         self.hidden_passes
             .retain(|target, _| self.surfaces.contains_key(target));
-        self.background_warps
-            .retain(|target, _| self.surfaces.contains_key(target));
         self.scene_offsets
             .retain(|target, _| self.surfaces.contains_key(target));
     }
@@ -1279,6 +1278,11 @@ impl Graphics {
             let Some(surface) = self.surfaces.get(&image) else {
                 return Ok(false);
             };
+            let warps = self
+                .backgrounds
+                .get_mut(&target)
+                .map(|background| std::mem::take(&mut background.warps))
+                .unwrap_or_default();
             self.backgrounds.insert(
                 target,
                 Background {
@@ -1290,6 +1294,7 @@ impl Graphics {
                     transformed: None,
                     pivot: [0; 2],
                     rotation: BackgroundRotation::default(),
+                    warps,
                 },
             );
         }
@@ -1452,22 +1457,44 @@ impl Graphics {
         true
     }
 
-    pub(crate) fn set_background_warp(&mut self, target: i32, warp: BackgroundWarp) {
-        let changed = self.background_warps.get(&target).is_none_or(|old| {
-            old.phase != warp.phase
-                || old.gain != warp.gain
-                || old.fill_edges != warp.fill_edges
-                || old.raster_wavelength != warp.raster_wavelength
-                || !Arc::ptr_eq(&old.table, &warp.table)
-        });
-        if changed {
-            self.background_warps.insert(target, warp);
+    pub(crate) fn attach_background_warp(
+        &mut self,
+        target: i32,
+        handle: i32,
+        warp: BackgroundWarp,
+    ) {
+        if let Some(background) = self.backgrounds.get_mut(&target) {
+            background.warps.insert(handle, warp);
             self.dirty = true;
         }
     }
 
-    pub(crate) fn clear_background_warp(&mut self, target: i32) {
-        self.dirty |= self.background_warps.remove(&target).is_some();
+    pub(crate) fn has_background_warp(&self, handle: i32) -> bool {
+        self.backgrounds
+            .values()
+            .any(|background| background.warps.contains_key(&handle))
+    }
+
+    pub(crate) fn update_background_warp(&mut self, handle: i32, warp: BackgroundWarp) -> bool {
+        let Some(current) = self
+            .backgrounds
+            .values_mut()
+            .find_map(|background| background.warps.get_mut(&handle))
+        else {
+            return false;
+        };
+        if current.phase != warp.phase || current.gain != warp.gain {
+            *current = warp;
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub(crate) fn clear_background_warp(&mut self, handle: i32) {
+        self.dirty |= self
+            .backgrounds
+            .values_mut()
+            .any(|background| background.warps.remove(&handle).is_some());
     }
 
     pub(crate) fn background_image(&self, target: i32) -> Option<Arc<Surface>> {
@@ -2304,7 +2331,6 @@ impl Graphics {
         self.transitions.clear();
         self.backgrounds.clear();
         self.hidden_passes.clear();
-        self.background_warps.clear();
         self.manual_refresh.clear();
         self.scene_offsets.clear();
         self.background_colors.clear();
@@ -3322,15 +3348,15 @@ impl Graphics {
                     destination.composite(image, x.saturating_neg(), y.saturating_neg(), 255);
                 }
             }
-        }
-        if let Some(warp) = self.background_warps.get(&target) {
-            warp.apply(
-                &mut frame,
-                self.background_colors
-                    .get(&target)
-                    .copied()
-                    .unwrap_or([0, 0, 0, 255]),
-            );
+            if let Some((_, warp)) = background.warps.last_key_value() {
+                warp.apply(
+                    &mut frame,
+                    self.background_colors
+                        .get(&target)
+                        .copied()
+                        .unwrap_or([0, 0, 0, 255]),
+                );
+            }
         }
         if let Some(offset) = self.scene_offsets.get(&target)
             && offset.primary != [0, 0]

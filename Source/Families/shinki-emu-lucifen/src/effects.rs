@@ -671,7 +671,6 @@ pub(crate) struct HazeTiming {
 }
 
 struct Haze {
-    target: i32,
     table: Arc<[i32]>,
     started: u32,
     paused_at: Option<u32>,
@@ -709,13 +708,21 @@ impl Haze {
         true
     }
 
-    fn tick(&mut self, now: u32, graphics: &mut Graphics) -> bool {
-        if graphics.background_geometry(self.target).is_none() {
-            graphics.clear_background_warp(self.target);
-            return false;
+    fn warp_at(&self, elapsed: u32) -> BackgroundWarp {
+        let phase = self.table.len() as u64 * u64::from(elapsed % self.timing.period)
+            / u64::from(self.timing.period);
+        BackgroundWarp {
+            table: self.table.clone(),
+            phase: phase as usize,
+            gain: self.gain(elapsed),
+            fill_edges: self.timing.fill_edges,
+            raster_wavelength: self.raster_wavelength,
         }
+    }
+
+    fn tick(&mut self, handle: i32, now: u32, graphics: &mut Graphics) -> bool {
         if self.paused_at.is_some() {
-            return true;
+            return graphics.has_background_warp(handle);
         }
         let elapsed = now.wrapping_sub(self.started);
         let full = self.timing.attack.saturating_add(self.timing.sustain);
@@ -726,22 +733,10 @@ impl Haze {
             .decay_started
             .is_some_and(|(start, _)| elapsed.saturating_sub(start) >= self.timing.decay)
         {
-            graphics.clear_background_warp(self.target);
+            graphics.clear_background_warp(handle);
             return false;
         }
-        let phase = self.table.len() as u64 * u64::from(elapsed % self.timing.period)
-            / u64::from(self.timing.period);
-        graphics.set_background_warp(
-            self.target,
-            BackgroundWarp {
-                table: self.table.clone(),
-                phase: phase as usize,
-                gain: self.gain(elapsed),
-                fill_edges: self.timing.fill_edges,
-                raster_wavelength: self.raster_wavelength,
-            },
-        );
-        true
+        graphics.update_background_warp(handle, self.warp_at(elapsed))
     }
 }
 
@@ -1930,7 +1925,8 @@ impl Effects {
             .retain(|_, effect| effect.tick(now, graphics));
         self.background
             .retain(|_, motion| motion.draw(now, graphics));
-        self.haze.retain(|_, effect| effect.tick(now, graphics));
+        self.haze
+            .retain(|&handle, effect| effect.tick(handle, now, graphics));
         self.particles.retain(|_, particles| {
             let playing = particles.tick(now, graphics, random);
             if !playing {
@@ -2072,8 +2068,8 @@ impl Effects {
             graphics.set_scene_offset(effect.target, SceneOffset::default());
             return true;
         }
-        if let Some(effect) = self.haze.remove(&handle) {
-            graphics.clear_background_warp(effect.target);
+        if self.haze.remove(&handle).is_some() {
+            graphics.clear_background_warp(handle);
             return true;
         }
         let Some(motion) = self.background.remove(&handle) else {
@@ -2126,8 +2122,8 @@ impl Effects {
         for (_, motion) in std::mem::take(&mut self.background) {
             graphics.shift_background(motion.target, motion.end);
         }
-        for (_, effect) in std::mem::take(&mut self.haze) {
-            graphics.clear_background_warp(effect.target);
+        for handle in std::mem::take(&mut self.haze).into_keys() {
+            graphics.clear_background_warp(handle);
         }
     }
 
@@ -2149,19 +2145,17 @@ impl Effects {
         }
         let table = haze_table(spec, samples)?;
         let id = graphics.next_surface()?;
-        self.haze.insert(
-            id,
-            Haze {
-                target,
-                table,
-                started: now,
-                paused_at: None,
-                timing,
-                decay_started: None,
-                full_gain: 512,
-                raster_wavelength: None,
-            },
-        );
+        let effect = Haze {
+            table,
+            started: now,
+            paused_at: None,
+            timing,
+            decay_started: None,
+            full_gain: 512,
+            raster_wavelength: None,
+        };
+        graphics.attach_background_warp(target, id, effect.warp_at(0));
+        self.haze.insert(id, effect);
         Ok(id)
     }
 
@@ -2187,19 +2181,17 @@ impl Effects {
             })
             .collect();
         let id = graphics.next_surface()?;
-        self.haze.insert(
-            id,
-            Haze {
-                target,
-                table,
-                started: now,
-                paused_at: None,
-                timing,
-                decay_started: None,
-                full_gain: amplitude,
-                raster_wavelength: Some(wavelength),
-            },
-        );
+        let effect = Haze {
+            table,
+            started: now,
+            paused_at: None,
+            timing,
+            decay_started: None,
+            full_gain: amplitude,
+            raster_wavelength: Some(wavelength),
+        };
+        graphics.attach_background_warp(target, id, effect.warp_at(0));
+        self.haze.insert(id, effect);
         Ok(id)
     }
 
@@ -2607,6 +2599,60 @@ mod tests {
             [red, red, blue, blue].concat()
         );
         assert!(!effects.playing(handle));
+    }
+
+    #[test]
+    fn haze_keeps_animating_after_its_background_is_exchanged() {
+        let mut graphics = Graphics::open(2, 2).unwrap();
+        let display = graphics.display();
+        let incoming = graphics.create(2, 2).unwrap();
+        let image = graphics.create(2, 2).unwrap();
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let black = [0, 0, 0, 255];
+        graphics.fill(image, Some([0, 0, 2, 1]), red);
+        graphics.fill(image, Some([0, 1, 2, 2]), blue);
+        graphics
+            .set_background_image(incoming, image, [0, 0], false)
+            .unwrap();
+        assert_eq!(graphics.set_transition_source(display, incoming), 0);
+
+        let mut effects = Effects::default();
+        let handle = effects
+            .start_haze(
+                incoming,
+                "(1,0,1)",
+                2,
+                HazeTiming {
+                    period: 100,
+                    sustain: 0,
+                    attack: 0,
+                    decay: 0,
+                    fill_edges: true,
+                },
+                0,
+                &mut graphics,
+            )
+            .unwrap();
+        let mut random = Random::seeded(0);
+        effects.tick(0, &mut graphics, &mut random);
+        assert!(graphics.exchange_transition_scene(display, 0));
+        graphics.present_display().unwrap();
+        assert_eq!(
+            graphics.presented().unwrap().pixels(),
+            [blue, black, black, red].concat()
+        );
+
+        effects.tick(50, &mut graphics, &mut random);
+        graphics.present_display().unwrap();
+        assert_eq!(graphics.presented().unwrap().pixels(), [black; 4].concat());
+
+        assert!(effects.stop(handle, &mut graphics));
+        graphics.present_display().unwrap();
+        assert_eq!(
+            graphics.presented().unwrap().pixels(),
+            [red, red, blue, blue].concat()
+        );
     }
 
     #[test]

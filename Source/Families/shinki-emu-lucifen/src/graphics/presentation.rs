@@ -286,12 +286,12 @@ impl Graphics {
         target: i32,
         layers: &mut Vec<Draw>,
     ) -> io::Result<Arc<Surface>> {
-        if !self.background_warps.contains_key(&target)
-            && self
-                .scene_offsets
-                .get(&target)
-                .is_none_or(|offset| offset.primary == [0, 0])
+        if self
+            .scene_offsets
+            .get(&target)
+            .is_none_or(|offset| offset.primary == [0, 0])
             && let Some(background) = self.backgrounds.get(&target)
+            && background.warps.is_empty()
             && self
                 .hidden_passes
                 .get(&target)
