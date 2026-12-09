@@ -62,7 +62,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: 60090e65f35d6975492a62da9c08b920b95546c5
+      COREKIT_REF: af03e5a80606248c2118da3cfbbd6f109a3a18f7
       FFMPEG_PROVIDER_REF: 13db5b7b17620d52ae85427fbc5a20f45bc65213
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
@@ -193,10 +193,7 @@ jobs:
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
       - name: Attach matching FFmpeg source and relink materials
         run: >
-          python -B .github/scripts/ffmpeg_source.py --source . --target $env:TARGET
-          --source-repo $env:CORE_REPO --source-commit $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT
-          --provider-repo https://github.com/Project-Shinkirou/ShinkiEMU --provider-commit $env:FFMPEG_PROVIDER_REF
-          --corekit-commit $env:COREKIT_REF --instructions docs/licenses/shinki-emu-lucifen/FFMPEG.md
+          python -B .shinki/release-source.py --target $env:TARGET --corekit ../CoreKit
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
       - name: Require a self-contained macOS runtime closure
         if: runner.os == 'macOS'
@@ -256,7 +253,7 @@ jobs:
           "Verified $($receipt.archive.name) from $($receipt.commit) (SHA-256: $($receipt.archive.sha256))" >> $env:GITHUB_STEP_SUMMARY
       - name: Check the v2 package against the native descriptor
         run: >
-          python -B .github/scripts/verify_runtime.py $env:CORE_ARTIFACT --corekit ../CoreKit
+          python -B ../CoreKit/tools/core-ci/verify_product_runtime.py $env:CORE_ARTIFACT --source .
           --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone
       - name: Load the packaged Windows ABI in a clean process
         if: runner.os == 'Windows'
@@ -321,7 +318,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       MODE: signed-input
-      COREKIT_REV: 60090e65f35d6975492a62da9c08b920b95546c5
+      COREKIT_REV: af03e5a80606248c2118da3cfbbd6f109a3a18f7
       CORE_REPO: https://github.com/${{ github.repository }}
       PLUGIN_ID: shinki.emu.lucifen
       PRODUCER: shinki-emu-lucifen
@@ -378,11 +375,7 @@ jobs:
       - name: Attach corresponding FFmpeg source to the iOS device release
         if: needs.release-inputs.outputs.version != '' && matrix.target == 'aarch64-apple-ios'
         run: >
-          python -B .github/scripts/ffmpeg_source.py --source . --target "$TARGET"
-          --source-repo "$CORE_REPO" --source-commit "$SHINKI_EMU_PRODUCT_SOURCE_COMMIT"
-          --provider-repo https://github.com/Project-Shinkirou/ShinkiEMU
-          --provider-commit 13db5b7b17620d52ae85427fbc5a20f45bc65213
-          --corekit-commit "$COREKIT_REV" --instructions docs/licenses/shinki-emu-lucifen/FFMPEG.md
+          python -B .shinki/release-source.py --target "$TARGET" --corekit ../CoreKit
           --cargo-messages .work/cargo.jsonl --closure .work/closure.json
       - name: Stage and verify the core artifact
         working-directory: .
@@ -394,12 +387,12 @@ jobs:
             --cargo-messages core/.work/cargo.jsonl --closure core/.work/closure.json --output core-artifact
           python -B CoreKit/tools/core-ci/verify_core_asset.py core-artifact \
             --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE"
-          python -B core/.github/scripts/verify_runtime.py core-artifact --corekit CoreKit \
+          python -B CoreKit/tools/core-ci/verify_product_runtime.py core-artifact --source core \
             --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE"
       - name: Package the iOS device release input
         if: needs.release-inputs.outputs.version != '' && matrix.target == 'aarch64-apple-ios'
         run: >
-          python -B .github/scripts/mobile-package.py --corekit ../CoreKit package
+          python -B ../CoreKit/tools/core-ci/archive_signed_input.py
           --stage ../core-artifact --source . --target "$TARGET" --plugin-id "$PLUGIN_ID"
           --producer "$PRODUCER" --library-package "$LIBRARY_PACKAGE"
           --cargo-messages .work/cargo.jsonl --closure .work/closure.json --output ../mobile-zip
@@ -425,57 +418,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: publish-core-${{ github.ref }}
-      cancel-in-progress: false
-    timeout-minutes: 45
-    env:
-      COREKIT_REV: 60090e65f35d6975492a62da9c08b920b95546c5
-      CORE_REPO: https://github.com/${{ github.repository }}
-      CORE_PLUGIN: shinki.emu.lucifen
-      CORE_TARGETS: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-    steps:
-      - name: Require an exact CoreKit source commit
-        shell: bash
-        run: '[[ "$COREKIT_REV" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          path: producer
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Require the tag to name a commit on the owner default branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          git -C producer merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: Project-Shinkirou/ShinkiEMU-CoreKit
-          ref: ${{ env.COREKIT_REV }}
-          path: corekit
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          path: staged
-          pattern: standalone-shinki.emu.lucifen-*
-      - name: Validate and publish only the owner CI ZIPs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          args=()
-          for receipt in staged/receipt.json staged/*/receipt.json; do
-            [[ -f "$receipt" ]] || continue
-            args+=(--artifact "${receipt%/*}")
-          done
-          if (( ${#args[@]} == 0 )); then
-            echo '::error::No downloaded core artifact receipts found'
-            exit 1
-          fi
-          python3 -B producer/.github/scripts/mobile-package.py --corekit corekit publish --source producer \
-            --repo "$CORE_REPO" --commit "$(git -C producer rev-parse HEAD)" --tag "$GITHUB_REF_NAME" \
-            --plugin-id "$CORE_PLUGIN" --targets "$CORE_TARGETS" --publish "${args[@]}"
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@af03e5a80606248c2118da3cfbbd6f109a3a18f7
+    with:
+      corekit-rev: af03e5a80606248c2118da3cfbbd6f109a3a18f7
+      plugin-id: shinki.emu.lucifen
+      targets: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
+      artifact-pattern: standalone-shinki.emu.lucifen-*
