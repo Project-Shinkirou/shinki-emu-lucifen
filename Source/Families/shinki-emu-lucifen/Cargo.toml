@@ -23,7 +23,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
-shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video-ffmpeg", "gpu-render", "image"] }
+shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video", "gpu-render", "image"] }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 shinki-emu-sdk = { workspace = true, features = ["device-audio"] }

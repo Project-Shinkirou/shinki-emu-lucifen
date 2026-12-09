@@ -16,11 +16,11 @@ version = "0.1.0"
 encoding_rs = "0.8.42"
 kira = { version = "=0.12.5", default-features = false }
 object = { version = "0.40.0", default-features = false, features = ["read"] }
-roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "10affd07bc679918f03c0f47e1086166f40317b7" }
-roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "10affd07bc679918f03c0f47e1086166f40317b7" }
-roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "10affd07bc679918f03c0f47e1086166f40317b7" }
-roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "10affd07bc679918f03c0f47e1086166f40317b7" }
-roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "10affd07bc679918f03c0f47e1086166f40317b7" }
+roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
+roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
+roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
+roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
+roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "c065f7df3af8c4822045338a345dbfb4c191c5ba" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shinki-emu-abi = { path = "../CoreKit/Source/FamilyApi/shinki-emu-abi" }
@@ -33,5 +33,4 @@ time = { version = "0.3.55", features = ["formatting"] }
 [patch.crates-io]
 # Resolve process-tap APIs only when loopback is requested, preserving macOS 13.
 cpal = { git = "https://github.com/Project-Shinkirou/cpal", rev = "39fe63fccf3a60ccd1e752006e3fea1d28e52fe9" }
-ffmpeg-sys-next = { git = "https://github.com/Project-Shinkirou/rust-ffmpeg-sys", rev = "4d990f745d3605142240cb897063af12e20f7c2d" }
 kira = { git = "https://github.com/Project-Shinkirou/kira.git", rev = "d3b2c85160361adcd7c899bfd91c09b31cf7979c" }

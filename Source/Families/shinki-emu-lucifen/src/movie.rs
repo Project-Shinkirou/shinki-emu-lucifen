@@ -1,5 +1,5 @@
 use shinki_emu_sdk::video::{
-    DecodeCompletion, DecodedMediaPacket, FfmpegAudioOutputFormat, FfmpegStreamLimits, PcmQueue,
+    DecodeCompletion, DecodedMediaPacket, AudioOutputFormat, VideoLimits, PcmQueue,
     VideoDecoderWorker, stage_movie_file,
 };
 use std::{
@@ -35,7 +35,7 @@ pub(crate) struct Movie {
 
 impl Movie {
     pub(crate) fn open(bytes: Vec<u8>, cache: PathBuf, rect: [i32; 4]) -> io::Result<Self> {
-        let decoder = VideoDecoderWorker::open_file(
+        let decoder = VideoDecoderWorker::open_preferred_file(
             move |stop| {
                 let result = (|| -> io::Result<_> {
                     std::fs::create_dir_all(&cache)?;
@@ -52,12 +52,13 @@ impl Movie {
                     shinki_emu_sdk::CoreError::invalid("LUCIFEN_MOVIE_SOURCE", error.to_string())
                 })
             },
-            FfmpegStreamLimits {
+            None,
+            VideoLimits {
                 max_audio_packet_bytes: AUDIO_PACKET_BYTES,
                 max_video_frame_bytes: DECODE_BATCH_BYTES,
-                ..FfmpegStreamLimits::default()
+                ..VideoLimits::default()
             },
-            Some(FfmpegAudioOutputFormat {
+            Some(AudioOutputFormat {
                 sample_rate: RATE,
                 channels: 2,
             }),

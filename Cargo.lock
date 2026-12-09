@@ -239,23 +239,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "bindgen"
-version = "0.73.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
-dependencies = [
- "bitflags",
- "cexpr",
- "clang-sys",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash 2.1.3",
- "shlex",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -373,15 +356,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cexpr"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
-dependencies = [
- "nom",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -424,17 +398,6 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
-]
-
-[[package]]
-name = "clang-sys"
-version = "1.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
-dependencies = [
- "glob",
- "libc",
- "libloading 0.8.9",
 ]
 
 [[package]]
@@ -824,32 +787,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ffmpeg-next"
-version = "9.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6380599799e175191eb7ffe82c97f36a2a90a36cbc54c738a903e5287d7f516a"
-dependencies = [
- "bitflags",
- "ffmpeg-sys-next",
- "libc",
-]
-
-[[package]]
-name = "ffmpeg-sys-next"
-version = "9.0.1"
-source = "git+https://github.com/Project-Shinkirou/rust-ffmpeg-sys?rev=4d990f745d3605142240cb897063af12e20f7c2d#4d990f745d3605142240cb897063af12e20f7c2d"
-dependencies = [
- "bindgen",
- "cc",
- "libc",
- "num_cpus",
- "pkg-config",
- "shinki-emu-build 0.1.0 (git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=13db5b7b17620d52ae85427fbc5a20f45bc65213)",
- "shinki-emu-ffmpeg",
- "vcpkg",
-]
-
-[[package]]
 name = "file-rotate"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1066,12 +1003,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1173,12 +1104,6 @@ dependencies = [
  "spin",
  "stable_deref_trait",
 ]
-
-[[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hex"
@@ -1834,12 +1759,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "minimal-lexical"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1972,16 +1891,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nom"
-version = "7.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
-dependencies = [
- "memchr",
- "minimal-lexical",
-]
-
-[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2033,16 +1942,6 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
-]
-
-[[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
 ]
 
 [[package]]
@@ -2247,6 +2146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogg"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdab8dcd8d4052eaacaf8fb07a3ccd9a6e26efadb42878a413c68fc4af1dee2b"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2278,6 +2186,26 @@ name = "owo-colors"
 version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c45bb4a6ae1280ec0803b1ef9d3455eb50f01efbbe1447ab020f1d54fba9d8"
+
+[[package]]
+name = "oxideav-core"
+version = "0.1.43"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce90bfbe978dfc46d0c98d137b7c4566ac8eaae8c9209585eb53a8aedb0ef53c"
+dependencies = [
+ "bytemuck",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxideav-theora"
+version = "0.0.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e85c249ddfc259d66e787da96ddfd6086a70e3f6b699f513ee198b478dc00dd"
+dependencies = [
+ "oxideav-core",
+]
 
 [[package]]
 name = "parking_lot"
@@ -2325,6 +2253,12 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plmpeg"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38b4d3af61d2216de55b08971698ec224b084faadb00e335c83e37700faa7b01"
 
 [[package]]
 name = "png"
@@ -2647,18 +2581,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "regex"
-version = "1.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
 name = "regex-automata"
 version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2745,7 +2667,7 @@ dependencies = [
 [[package]]
 name = "roukaku-asset"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "camino",
  "roukaku-core",
@@ -2759,7 +2681,7 @@ dependencies = [
 [[package]]
 name = "roukaku-byte-source"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2771,7 +2693,7 @@ dependencies = [
 [[package]]
 name = "roukaku-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "blake3",
  "hex",
@@ -2788,9 +2710,8 @@ dependencies = [
 [[package]]
 name = "roukaku-media"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
- "ffmpeg-next",
  "image",
  "js-sys",
  "postcard",
@@ -2808,7 +2729,6 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "symphonia",
- "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "wasm-bindgen",
@@ -2818,7 +2738,7 @@ dependencies = [
 [[package]]
 name = "roukaku-media-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "roukaku-byte-source",
  "roukaku-core",
@@ -2831,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "roukaku-observability"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "file-rotate",
  "libc",
@@ -2851,7 +2771,7 @@ dependencies = [
 [[package]]
 name = "roukaku-package"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "aes-gcm-siv",
  "hkdf",
@@ -2875,7 +2795,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "objc2",
  "objc2-avf-audio",
@@ -2897,7 +2817,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform-common"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "base16ct",
  "directories",
@@ -2923,7 +2843,7 @@ dependencies = [
 [[package]]
 name = "roukaku-plugin-abi"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2934,7 +2854,7 @@ dependencies = [
 [[package]]
 name = "roukaku-property-derive"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2944,7 +2864,7 @@ dependencies = [
 [[package]]
 name = "roukaku-target"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2957,7 +2877,7 @@ dependencies = [
 [[package]]
 name = "roukaku-text"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "cosmic-text",
  "roukaku-core",
@@ -2972,7 +2892,7 @@ dependencies = [
 [[package]]
 name = "roukaku-ui-core"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "postcard",
  "roukaku-core",
@@ -2984,7 +2904,7 @@ dependencies = [
 [[package]]
 name = "roukaku-worker-budget"
 version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=10affd07bc679918f03c0f47e1086166f40317b7#10affd07bc679918f03c0f47e1086166f40317b7"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=c065f7df3af8c4822045338a345dbfb4c191c5ba#c065f7df3af8c4822045338a345dbfb4c191c5ba"
 dependencies = [
  "tokio",
 ]
@@ -3376,41 +3296,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "shinki-emu-build"
-version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=13db5b7b17620d52ae85427fbc5a20f45bc65213#13db5b7b17620d52ae85427fbc5a20f45bc65213"
-dependencies = [
- "anyhow",
- "cc",
- "dunce",
- "flate2",
- "hex",
- "object 0.40.0",
- "pkg-config",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "toml",
- "zip",
-]
-
-[[package]]
 name = "shinki-emu-core-shinki-emu-lucifen"
 version = "0.1.0"
 dependencies = [
  "shinki-emu-lucifen",
-]
-
-[[package]]
-name = "shinki-emu-ffmpeg"
-version = "0.1.0"
-source = "git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=13db5b7b17620d52ae85427fbc5a20f45bc65213#13db5b7b17620d52ae85427fbc5a20f45bc65213"
-dependencies = [
- "anyhow",
- "shinki-emu-build 0.1.0 (git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=13db5b7b17620d52ae85427fbc5a20f45bc65213)",
 ]
 
 [[package]]
@@ -3428,7 +3317,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shinki-emu-abi",
- "shinki-emu-build 0.1.0",
+ "shinki-emu-build",
  "shinki-emu-lucifen-formats",
  "shinki-emu-sdk",
  "tempfile",
@@ -3448,11 +3337,13 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "cpal",
- "ffmpeg-next",
  "image",
  "kira",
  "lru",
  "ndk-context",
+ "ogg",
+ "oxideav-theora",
+ "plmpeg",
  "pollster",
  "roukaku-byte-source",
  "roukaku-core",
@@ -4389,12 +4280,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "vcpkg"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

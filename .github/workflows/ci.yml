@@ -62,8 +62,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: af03e5a80606248c2118da3cfbbd6f109a3a18f7
-      FFMPEG_PROVIDER_REF: 13db5b7b17620d52ae85427fbc5a20f45bc65213
+      COREKIT_REF: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
@@ -149,25 +148,18 @@ jobs:
       - name: Build the native workspace
         if: ${{ !endsWith(matrix.target, '-linux-android') }}
         run: cargo build --locked --workspace --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/debug.jsonl"
-      - name: Expose the selected FFmpeg runtime to desktop tests
-        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          $id = "git+https://github.com/Project-Shinkirou/ShinkiEMU?rev=$($env:FFMPEG_PROVIDER_REF)#shinki-emu-ffmpeg@0.1.0"
-          $reports = @(Get-Content -LiteralPath "$env:CORE_BUILD_INPUT/debug.jsonl" | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -ceq $id })
-          if ($reports.Count -ne 1) { throw "Expected one FFmpeg build report, found $($reports.Count)" }
-          $native = Get-Content -Raw -LiteralPath (Join-Path $reports[0].out_dir 'native-inputs.json') | ConvertFrom-Json
-          $runtime = @($native.runtime | ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique)
-          if (-not $runtime.Count) { throw 'The FFmpeg build report did not list runtime libraries.' }
-          if ($IsWindows) {
-            $runtime >> $env:GITHUB_PATH
-          } else {
-            "LD_LIBRARY_PATH=$($runtime -join ':')" >> $env:GITHUB_ENV
-          }
       - if: ${{ !endsWith(matrix.target, '-linux-android') }}
         run: cargo test --locked --workspace --target $env:TARGET
       - name: Link Android tests without running them
         if: endsWith(matrix.target, '-linux-android')
         run: cargo ndk --target $env:TARGET --platform 28 test --locked --workspace --no-run
+      - name: Check the release dependency graph for FFmpeg
+        run: |
+          $graph = cargo tree --locked --package $env:CORE_LIBRARY_PACKAGE --target $env:TARGET --edges normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($graph -match '^(ffmpeg-next|ffmpeg-sys-next|shinki-emu-ffmpeg) ') {
+            throw 'The release dependency graph contains FFmpeg.'
+          }
       - name: Build the exact release cdylib and record Cargo outputs
         run: |
           if ($env:TARGET.EndsWith('-linux-android')) {
@@ -191,14 +183,9 @@ jobs:
           --library-package $env:CORE_LIBRARY_PACKAGE --plugin-id $env:CORE_PLUGIN
           --target $env:TARGET --mode standalone
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
-      - name: Attach matching FFmpeg source and relink materials
-        run: >
-          python -B .shinki/release-source.py --target $env:TARGET --corekit ../CoreKit
-          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
       - name: Require a self-contained macOS runtime closure
         if: runner.os == 'macOS'
         run: |
-          # The pinned FFmpeg provider uses static macOS archives.
           $closure = Get-Content -Raw -LiteralPath "$env:CORE_BUILD_INPUT/closure.json" | ConvertFrom-Json
           if ($closure.runtime.Count -ne 0) {
             throw "Unexpected macOS runtime dylibs: $($closure.runtime.dest -join ', ')"
@@ -238,7 +225,7 @@ jobs:
           "$readelf" --dyn-syms -W "$so" | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" && $8 == "shinki_emu_query" { found = 1 } END { exit !found }'
           dynamic=$("$readelf" -dW "$so")
           if grep -E '\(NEEDED\).*\[lib(av(codec|device|filter|format|util)|sw(resample|scale))\.so' <<< "$dynamic"; then
-            echo 'Android core must link FFmpeg statically.' >&2
+            echo 'Android core must not import FFmpeg libraries.' >&2
             exit 1
           fi
       - name: Verify staged bytes and record the archive SHA-256
@@ -255,40 +242,6 @@ jobs:
         run: >
           python -B ../CoreKit/tools/core-ci/verify_product_runtime.py $env:CORE_ARTIFACT --source .
           --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone
-      - name: Load the packaged Windows ABI in a clean process
-        if: runner.os == 'Windows'
-        run: |
-          $receipt = Get-Content -Raw -LiteralPath "$env:CORE_ARTIFACT/receipt.json" | ConvertFrom-Json
-          $staged = Join-Path $env:CORE_BUILD_INPUT 'staged'
-          python -B -m zipfile -e (Join-Path $env:CORE_ARTIFACT $receipt.archive.name) $staged
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          tar -xf "$env:CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C $env:CORE_BUILD_INPUT ShinkiEMU/Tools/krkr-query-probe.c
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $probe = Join-Path $env:CORE_BUILD_INPUT 'query-probe.exe'
-          cl.exe /nologo /I../CoreKit/Source/FamilyApi/shinki-emu-abi/include "/Fo$env:CORE_BUILD_INPUT/query-probe.obj" "/Fe$probe" "$env:CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $probe (Join-Path $staged 'shinki_emu_lucifen.dll')
-      - name: Load the packaged macOS ABI in a clean process
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          tar -xf "$CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C "$CORE_BUILD_INPUT" ShinkiEMU/Tools/krkr-query-probe.c
-          xcrun clang -I ../CoreKit/Source/FamilyApi/shinki-emu-abi/include \
-            "$CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c" -o "$CORE_BUILD_INPUT/query-probe"
-          "$CORE_BUILD_INPUT/query-probe" "$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
-      - name: Load the packaged Linux ABI in a clean process
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        shell: bash
-        run: |
-          python -B -m zipfile -e "$CORE_ARTIFACT"/*.zip "$CORE_BUILD_INPUT/staged"
-          tar -xf "$CORE_BUILD_INPUT/ffmpeg-source/ffmpeg-provider-source.tar.gz" -C "$CORE_BUILD_INPUT" ShinkiEMU/Tools/krkr-query-probe.c
-          cc -I ../CoreKit/Source/FamilyApi/shinki-emu-abi/include \
-            "$CORE_BUILD_INPUT/ShinkiEMU/Tools/krkr-query-probe.c" -o "$CORE_BUILD_INPUT/query-probe" -ldl
-          env -u LD_LIBRARY_PATH "$CORE_BUILD_INPUT/query-probe" "$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.so"
-      - name: Relink against a modified FFmpeg using the staged source
-        if: runner.os == 'macOS' || endsWith(matrix.target, '-linux-android')
-        shell: bash
-        run: bash .github/scripts/check_static_ffmpeg_relink.sh "$CORE_ARTIFACT"/*.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: >-
           needs.release-inputs.outputs.version != '' || github.event.repository.private == true ||
@@ -318,7 +271,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       MODE: signed-input
-      COREKIT_REV: af03e5a80606248c2118da3cfbbd6f109a3a18f7
+      COREKIT_REV: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
       CORE_REPO: https://github.com/${{ github.repository }}
       PLUGIN_ID: shinki.emu.lucifen
       PRODUCER: shinki-emu-lucifen
@@ -372,11 +325,6 @@ jobs:
             --source . --corekit ../CoreKit --producer "$PRODUCER" --library-package "$LIBRARY_PACKAGE" \
             --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE" \
             --cargo-messages .work/cargo.jsonl --output .work/closure.json
-      - name: Attach corresponding FFmpeg source to the iOS device release
-        if: needs.release-inputs.outputs.version != '' && matrix.target == 'aarch64-apple-ios'
-        run: >
-          python -B .shinki/release-source.py --target "$TARGET" --corekit ../CoreKit
-          --cargo-messages .work/cargo.jsonl --closure .work/closure.json
       - name: Stage and verify the core artifact
         working-directory: .
         run: |
@@ -418,9 +366,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@af03e5a80606248c2118da3cfbbd6f109a3a18f7
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@96d83eaac1f32e40b5dedc2ffb10351af12046b0
     with:
-      corekit-rev: af03e5a80606248c2118da3cfbbd6f109a3a18f7
+      corekit-rev: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
       plugin-id: shinki.emu.lucifen
       targets: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
       artifact-pattern: standalone-shinki.emu.lucifen-*
