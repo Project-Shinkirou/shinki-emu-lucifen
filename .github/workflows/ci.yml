@@ -62,7 +62,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
+      COREKIT_REF: 480d8e1b53c7653402967d7f764bd5b935807f52
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
@@ -271,7 +271,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       MODE: signed-input
-      COREKIT_REV: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
+      COREKIT_REV: 480d8e1b53c7653402967d7f764bd5b935807f52
       CORE_REPO: https://github.com/${{ github.repository }}
       PLUGIN_ID: shinki.emu.lucifen
       PRODUCER: shinki-emu-lucifen
@@ -366,9 +366,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@96d83eaac1f32e40b5dedc2ffb10351af12046b0
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@480d8e1b53c7653402967d7f764bd5b935807f52
     with:
-      corekit-rev: 96d83eaac1f32e40b5dedc2ffb10351af12046b0
+      corekit-rev: 480d8e1b53c7653402967d7f764bd5b935807f52
       plugin-id: shinki.emu.lucifen
       targets: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
       artifact-pattern: standalone-shinki.emu.lucifen-*
