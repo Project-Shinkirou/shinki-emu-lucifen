@@ -71,25 +71,40 @@ impl TobExecution {
         if !draft.options.iter().any(|(index, _)| *index == selected) {
             return Ok(true);
         }
+        let number = draft.number.expect("choice has passed its line marker");
         host.game
             .vm_mut()
             .set_tob_variable(CHOICE_INDEX_VARIABLE, selected)?;
-        let number = draft.number.expect("choice has passed its line marker");
+        self.record_choice(host, selected);
         host.tob_read_lines
             .entry(self.name.clone())
             .or_default()
             .insert(number);
 
-        let window = self
+        self.discard_choice(host);
+        Ok(false)
+    }
+
+    pub(super) fn discard_choice(&mut self, host: &mut Host) {
+        if let Some(window) = self.choice.take().and_then(|choice| choice.active) {
+            host.menu.free(window.list, &mut host.graphics);
+            if window.routing_saved {
+                host.menu.pop_routing();
+            }
+        }
+    }
+
+    pub(super) fn apply_replayed_choice(&mut self, host: &mut Host, index: i32) -> io::Result<()> {
+        let draft = self
             .choice
             .take()
-            .and_then(|choice| choice.active)
-            .expect("choice window");
-        host.menu.free(window.list, &mut host.graphics);
-        if window.routing_saved {
-            host.menu.pop_routing();
+            .ok_or_else(|| invalid("missing TOB replay choice"))?;
+        if draft.active.is_some() || !draft.options.iter().any(|(choice, _)| *choice == index) {
+            return Err(invalid("invalid TOB replay choice"));
         }
-        Ok(false)
+        host.game
+            .vm_mut()
+            .set_tob_variable(CHOICE_INDEX_VARIABLE, index)
     }
 }
 

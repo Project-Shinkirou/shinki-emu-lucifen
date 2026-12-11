@@ -95,6 +95,7 @@ impl TobExecution {
                     .or_default()
                     .insert(id);
                 self.line_stage = None;
+                Self::finish_checkpoint_line(host);
                 Ok(false)
             }
             _ => Ok(false),
@@ -103,6 +104,15 @@ impl TobExecution {
 }
 
 impl Host {
+    pub(super) fn discard_tob_message(&mut self) {
+        if let Some(window) = self.tob_message.take() {
+            self.menu.free(window.body, &mut self.graphics);
+            self.menu.free(window.name, &mut self.graphics);
+            self.fonts.remove(&window.font);
+        }
+        self.dialogue.clear_message();
+    }
+
     pub(super) fn hide_tob_message(&mut self) {
         self.set_tob_message_visible(false);
     }
@@ -140,6 +150,7 @@ impl Host {
     pub(super) fn tob_play_voice(&mut self, voice: Option<&[u8]>) -> io::Result<()> {
         self.channels.lock().unwrap().stop(SCENARIO_VOICE_CHANNEL);
         if let Some(voice) = voice
+            && self.tob_restore.is_none()
             && self.prepare_voice_clip(SCENARIO_VOICE_CHANNEL, voice)? >= 0
         {
             self.channels

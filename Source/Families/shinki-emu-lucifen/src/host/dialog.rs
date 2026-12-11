@@ -1,5 +1,33 @@
 use super::{Font, Host, NativeCall, Text, Word};
+use crate::app::NativeLayout;
 use std::{io, sync::Arc};
+
+type PromptButtons = (&'static [&'static str], &'static [i32]);
+
+fn yes_no(chinese: bool) -> PromptButtons {
+    let labels: &[_] = if chinese {
+        &["是", "否"]
+    } else {
+        &["はい", "いいえ"]
+    };
+    (labels, &[1, 0])
+}
+
+fn message_buttons(
+    layout: NativeLayout,
+    function: u32,
+    mode: Word,
+    chinese: bool,
+) -> PromptButtons {
+    match function {
+        785 => (&["OK"], &[0]),
+        787 if chinese => (&["重试", "取消"], &[1, 0]),
+        787 => (&["再試行", "キャンセル"], &[1, 0]),
+        // Prelude's native 760 uses mode 1 for yes/no confirmations.
+        788 if layout == NativeLayout::Earlier && mode == Word::Integer(1) => yes_no(chinese),
+        _ => (&["OK"], &[1]),
+    }
+}
 
 pub(super) struct Dialog {
     controls: Vec<[i32; 4]>,
@@ -12,10 +40,9 @@ impl Host {
         if text.is_empty() {
             return Ok(Some(0));
         }
-        let (labels, answers): (&[&str], &[i32]) = match self.arg(call, 1)?.integer()? {
+        let buttons: PromptButtons = match self.arg(call, 1)?.integer()? {
             128 => (&["OK"], &[0]),
-            1 if self.text_encoding == encoding_rs::GBK => (&["是", "否"], &[1, 0]),
-            1 => (&["はい", "いいえ"], &[1, 0]),
+            1 => yes_no(self.text_encoding == encoding_rs::GBK),
             mode => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -23,14 +50,7 @@ impl Host {
                 ));
             }
         };
-        if self.options[0] == 0
-            && let Some(window) = &mut self.window
-            && let Some((index, _)) = window.modal("", &text, labels, None)?
-        {
-            return Ok(Some(answers.get(index).copied().unwrap_or(0)));
-        }
-        self.draw_message("", &text, labels, answers.to_vec())?;
-        Ok(None)
+        self.show_prompt("", &text, buttons)
     }
 
     pub(super) fn start_message(&mut self, call: NativeCall) -> io::Result<Option<i32>> {
@@ -43,24 +63,34 @@ impl Host {
         } else {
             self.message_text(call, 0)?
         };
-        let retry = call.function == 787;
-        let labels: &[_] = if retry {
-            if self.text_encoding == encoding_rs::GBK {
-                &["重试", "取消"]
-            } else {
-                &["再試行", "キャンセル"]
-            }
+        let layout = self.bootstrap.layout;
+        let mode = if call.function == 788 && layout == NativeLayout::Earlier {
+            self.arg(call, 0)?
         } else {
-            &["OK"]
+            Word::Integer(0)
         };
-        let result = [i32::from(call.function != 785), 0];
+        let buttons = message_buttons(
+            layout,
+            call.function,
+            mode,
+            self.text_encoding == encoding_rs::GBK,
+        );
+        self.show_prompt(&caption, &text, buttons)
+    }
+
+    fn show_prompt(
+        &mut self,
+        caption: &str,
+        text: &str,
+        (labels, answers): PromptButtons,
+    ) -> io::Result<Option<i32>> {
         if self.options[0] == 0
             && let Some(window) = &mut self.window
-            && let Some((index, _)) = window.modal(&caption, &text, labels, None)?
+            && let Some((index, _)) = window.modal(caption, text, labels, None)?
         {
-            return Ok(Some(result[index.min(1)]));
+            return Ok(Some(answers.get(index).copied().unwrap_or(0)));
         }
-        self.draw_message(&caption, &text, labels, result[..labels.len()].to_vec())?;
+        self.draw_message(caption, text, labels, answers.to_vec())?;
         Ok(None)
     }
 
@@ -224,5 +254,26 @@ impl Host {
             return Ok(Some(result));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prelude_confirmation_has_a_negative_answer_without_changing_notices() {
+        assert_eq!(
+            message_buttons(NativeLayout::Earlier, 788, Word::Integer(1), false),
+            (&["はい", "いいえ"][..], &[1, 0][..])
+        );
+        assert_eq!(
+            message_buttons(NativeLayout::Earlier, 788, Word::Integer(0), false),
+            (&["OK"][..], &[1][..])
+        );
+        assert_eq!(
+            message_buttons(NativeLayout::Standard, 788, Word::Integer(1), false),
+            (&["OK"][..], &[1][..])
+        );
     }
 }

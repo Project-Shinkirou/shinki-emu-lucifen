@@ -1,3 +1,4 @@
+use super::legacy_controls::StorySource;
 use super::{Host, Step, Word, slot_date};
 use shinki_emu_lucifen_formats::SaveSlotPreview;
 use std::{
@@ -18,22 +19,51 @@ pub(super) struct SlotDialog {
     saving: bool,
     bank: i32,
     confirm_slot: Option<i32>,
+    story: Option<StorySource>,
 }
 
 impl SlotDialog {
     fn first_bank(&self) -> i32 {
-        if self.saving { FIRST_MANUAL_BANK } else { 0 }
+        if self.saving && self.story != Some(StorySource::AfterStory) {
+            FIRST_MANUAL_BANK
+        } else {
+            0
+        }
+    }
+
+    fn bank_count(&self) -> i32 {
+        if self.story == Some(StorySource::AfterStory) {
+            // The title's SAVELOAD.SOB numbers its ten manual pages 0–9.
+            10
+        } else {
+            BANK_COUNT
+        }
     }
 }
 
 impl Host {
     pub(super) fn open_slot_dialog(&mut self, saving: bool) -> io::Result<()> {
+        self.begin_slot_dialog(saving, None)
+    }
+
+    pub(super) fn open_story_slot_dialog(
+        &mut self,
+        saving: bool,
+        source: StorySource,
+    ) -> io::Result<()> {
+        self.begin_slot_dialog(saving, Some(source))
+    }
+
+    fn begin_slot_dialog(&mut self, saving: bool, story: Option<StorySource>) -> io::Result<()> {
         let mut dialog = SlotDialog {
             saving,
             bank: self.slot_dialog_bank,
             confirm_slot: None,
+            story,
         };
-        dialog.bank = dialog.bank.clamp(dialog.first_bank(), BANK_COUNT - 1);
+        dialog.bank = dialog
+            .bank
+            .clamp(dialog.first_bank(), dialog.bank_count() - 1);
         self.slot_dialog = Some(dialog);
         self.show_slot_dialog("")
     }
@@ -42,13 +72,15 @@ impl Host {
         let mut dialog = self.slot_dialog.take().expect("active slot dialog");
         if result == CANCEL {
             self.slot_dialog_bank = dialog.bank;
-            self.game.vm_mut().complete_call(Word::Integer(1))?;
+            if dialog.story.is_none() {
+                self.game.vm_mut().complete_call(Word::Integer(1))?;
+            }
             return Ok(Step::BudgetExhausted);
         }
         if result == PREVIOUS {
             dialog.bank = (dialog.bank - 1).max(dialog.first_bank());
         } else if result == NEXT {
-            dialog.bank = (dialog.bank + 1).min(BANK_COUNT - 1);
+            dialog.bank = (dialog.bank + 1).min(dialog.bank_count() - 1);
         } else if result == BACK {
             dialog.confirm_slot = None;
         } else if result == CONFIRM {
@@ -56,7 +88,7 @@ impl Host {
                 return self.finish_slot_dialog(dialog, slot);
             }
         } else if (0..SLOTS_PER_BANK).contains(&result) {
-            let occupied = self.slot_dialog_preview(dialog.bank, result)?.is_some();
+            let occupied = self.slot_dialog_preview(&dialog, result)?.is_some();
             if dialog.saving && !occupied {
                 return self.finish_slot_dialog(dialog, result);
             }
@@ -70,15 +102,36 @@ impl Host {
     }
 
     fn finish_slot_dialog(&mut self, dialog: SlotDialog, slot: i32) -> io::Result<Step> {
-        let result = if dialog.saving {
+        let story = dialog.story == Some(StorySource::AfterStory);
+        let result = if dialog.saving
+            && dialog
+                .story
+                .is_some_and(|source| !self.can_save_story(source))
+        {
+            1
+        } else if dialog.saving {
             self.write_slot_at(dialog.bank, slot)?
+        } else if story {
+            self.read_story_slot_at(dialog.bank, slot)?
         } else {
             self.read_slot_at(dialog.bank, slot)?
         };
         if result == 0 {
             self.slot_dialog_bank = dialog.bank;
-            if dialog.saving {
-                self.game.vm_mut().complete_call(Word::Integer(1))?;
+            if story {
+                if !dialog.saving {
+                    self.discard_tob_presentation()?;
+                    if !self.start_tob_restore()? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "missing AfterStory dialogue checkpoint",
+                        ));
+                    }
+                }
+            } else if dialog.saving {
+                if dialog.story.is_none() {
+                    self.game.vm_mut().complete_call(Word::Integer(1))?;
+                }
             } else {
                 self.game.restart_from_slot()?;
                 self.slot_labels = [None; 2];
@@ -116,12 +169,13 @@ impl Host {
             let back = if chinese { "返回" } else { "戻る" };
             return self.draw_message(title, question, &["OK", back], vec![CONFIRM, BACK]);
         }
-        let bank = match (chinese, dialog.bank) {
-            (true, 0) => "自动".to_owned(),
-            (true, 1) => "快速".to_owned(),
-            (false, 0) => "オート".to_owned(),
-            (false, 1) => "クイック".to_owned(),
-            (_, bank) => format!("{}", bank - FIRST_MANUAL_BANK + 1),
+        let bank = match (dialog.story, chinese, dialog.bank) {
+            (Some(StorySource::AfterStory), _, bank) => (bank + 1).to_string(),
+            (_, true, 0) => "自动".to_owned(),
+            (_, true, 1) => "快速".to_owned(),
+            (_, false, 0) => "オート".to_owned(),
+            (_, false, 1) => "クイック".to_owned(),
+            (_, _, bank) => (bank - FIRST_MANUAL_BANK + 1).to_string(),
         };
         let caption = if message.is_empty() {
             format!("{title}  [{bank}]")
@@ -132,7 +186,7 @@ impl Host {
         let mut results = Vec::new();
         for slot in 0..SLOTS_PER_BANK {
             let description = self
-                .slot_dialog_preview(dialog.bank, slot)?
+                .slot_dialog_preview(dialog, slot)?
                 .unwrap_or_else(|| "—".to_owned());
             labels.push(format!("{:02}  {description}", slot + 1));
             results.push(slot);
@@ -148,7 +202,7 @@ impl Host {
             );
             results.push(PREVIOUS);
         }
-        if dialog.bank + 1 < BANK_COUNT {
+        if dialog.bank + 1 < dialog.bank_count() {
             labels.push(
                 if chinese {
                     "下一页"
@@ -165,8 +219,13 @@ impl Host {
         self.draw_message(&caption, "", &labels, results)
     }
 
-    fn slot_dialog_preview(&self, bank: i32, slot: i32) -> io::Result<Option<String>> {
-        let Some(name) = self.slot_file_name(bank, slot) else {
+    fn slot_dialog_preview(&self, dialog: &SlotDialog, slot: i32) -> io::Result<Option<String>> {
+        let name = if dialog.story == Some(StorySource::AfterStory) {
+            Some(Self::tob_slot_file_name(dialog.bank, slot))
+        } else {
+            self.slot_file_name(dialog.bank, slot)
+        };
+        let Some(name) = name else {
             return Ok(None);
         };
         let mut file = match File::open(self.system.save_root.join(name)) {

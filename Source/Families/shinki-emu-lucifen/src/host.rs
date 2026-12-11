@@ -12,6 +12,7 @@ use crate::text::{Font, Text};
 
 mod dialog;
 mod editor;
+mod legacy_controls;
 mod lips;
 mod media;
 mod platform;
@@ -21,11 +22,14 @@ mod slot_dialog;
 mod tob;
 mod translation;
 
+pub(crate) use legacy_controls::StoryAction;
 pub(crate) use translation::Translation;
 
 pub struct Host {
     game: Game,
     tob_execution: Option<tob::TobExecution>,
+    tob_history: Option<tob::TobHistory>,
+    tob_restore: Option<tob::TobRestore>,
     tob_particle_effect: Option<i32>,
     tob_background_motion: Option<i32>,
     tob_quake: Option<i32>,
@@ -46,6 +50,7 @@ pub struct Host {
     app_build_id: Option<Vec<u8>>,
     skip_launcher_validation: bool,
     skip_legacy_system_ui: bool,
+    legacy_controls: legacy_controls::LegacyControls,
     bootstrap: crate::app::Bootstrap,
     archive_key: Option<(u32, u32)>,
     global_save: Option<String>,
@@ -85,12 +90,14 @@ pub struct Host {
     slot_summary: [u8; 144],
     slot_labels: [Option<crate::Address>; 2],
     slot_checkpoint: Option<Vec<u8>>,
+    later_selected_slot: Option<shinki_emu_lucifen_formats::SaveSlot>,
     thumbnail_conditions: [Option<crate::Address>; 2],
     thumbnail_surface: Option<i32>,
     audio: Option<Mixer>,
     movie: Option<crate::movie::Movie>,
     movie_open_pending: bool,
     dialog: Option<dialog::Dialog>,
+    story_menu: Option<legacy_controls::StoryMenu>,
     preferences: Option<preferences::Preferences>,
     slot_dialog: Option<slot_dialog::SlotDialog>,
     slot_dialog_bank: i32,
@@ -109,6 +116,11 @@ impl Host {
             .assets_mut()
             .read("script/gameinit.sob", 16 * 1024 * 1024)?;
         let bootstrap = crate::app::Bootstrap::read(&startup)?;
+        let slot_dialog_bank = if bootstrap.layout == crate::app::NativeLayout::Later {
+            0
+        } else {
+            2
+        };
         let application_options = crate::app::AppConfig::open(&system.save_root)?;
         let user_config = crate::app::UserConfig::open(root, &system.save_root)?;
         let (options, display_mode) = user_config.options(&application_options);
@@ -123,6 +135,8 @@ impl Host {
         Ok(Self {
             game,
             tob_execution: None,
+            tob_history: None,
+            tob_restore: None,
             tob_particle_effect: None,
             tob_background_motion: None,
             tob_quake: None,
@@ -143,6 +157,7 @@ impl Host {
             app_build_id: None,
             skip_launcher_validation: false,
             skip_legacy_system_ui: false,
+            legacy_controls: legacy_controls::LegacyControls::default(),
             bootstrap,
             archive_key: None,
             global_save: None,
@@ -182,15 +197,17 @@ impl Host {
             slot_summary: [0; 144],
             slot_labels: [None, None],
             slot_checkpoint: None,
+            later_selected_slot: None,
             thumbnail_conditions: [None, None],
             thumbnail_surface: None,
             audio: None,
             movie: None,
             movie_open_pending: false,
             dialog: None,
+            story_menu: None,
             preferences: None,
             slot_dialog: None,
-            slot_dialog_bank: 2,
+            slot_dialog_bank,
             audio_control: AudioControl::default(),
             channels: Arc::default(),
             voices,
@@ -213,6 +230,9 @@ impl Host {
                 if self.slot_dialog.is_some() {
                     return self.choose_slot_dialog(result);
                 }
+                if let Some(menu) = self.story_menu.take() {
+                    return self.choose_story_menu(menu, result);
+                }
                 if self.preferences.is_some() {
                     if !self.choose_preference(result)? {
                         return Ok(Step::Yield);
@@ -223,6 +243,17 @@ impl Host {
                 self.game.vm_mut().complete_call(Word::Integer(result))?;
                 return Ok(Step::BudgetExhausted);
             }
+            return Ok(Step::Yield);
+        }
+        if !self.skip_legacy_system_ui
+            && self.prelude_story_visible()
+            && self.input.cancel_pressed()
+        {
+            self.show_story_menu(legacy_controls::StorySource::Prelude)?;
+            return Ok(Step::Yield);
+        }
+        if self.legacy_controls.active() && self.tob_story_active() && self.input.mouse(1, true) {
+            self.show_story_menu(legacy_controls::StorySource::AfterStory)?;
             return Ok(Step::Yield);
         }
         if !self.game.vm().tob_statement_running()
@@ -239,10 +270,16 @@ impl Host {
                     Ok(Step::Yield)
                 }
                 tob::Progress::End => {
+                    self.tob_history = None;
                     self.game.vm_mut().complete_call(Word::Integer(0))?;
                     Ok(Step::BudgetExhausted)
                 }
             };
+        }
+        if self.game.vm().tob_statement_running()
+            && let Some(restore) = &mut self.tob_restore
+        {
+            restore.advance_step()?;
         }
         let step = self.game.advance(budget)?;
         if matches!(step, Step::Finished) && self.game.vm().tob_statement_running() {
@@ -257,39 +294,9 @@ impl Host {
         };
         let native_function = call.function;
         if self.bootstrap.layout == crate::app::NativeLayout::Later
-            && match native_function {
-                58 => self.arg(call, 0)? == Word::Integer(5),
-                793 => {
-                    self.arg(call, 0)? == Word::Integer(0)
-                        && matches!(self.arg(call, 1)?, Word::Address(_))
-                }
-                _ => false,
-            }
+            && let Some(step) = self.advance_legacy_controls(call)?
         {
-            return self.open_tob_scene(call);
-        }
-        if self.skip_legacy_system_ui
-            && self.bootstrap.layout == crate::app::NativeLayout::Later
-            && match native_function {
-                58 => matches!(self.arg(call, 0)?.integer()?, 0 | 1 | 2 | 4 | 6 | 7 | 9),
-                791 | 793 | 794 => true,
-                _ => false,
-            }
-        {
-            // This path omits the launcher controls. The poll reports that
-            // the user has not requested a return or exit from those controls.
-            self.game.vm_mut().complete_call(Word::Integer(0))?;
-            return Ok(Step::BudgetExhausted);
-        }
-        if native_function == 58
-            && self.bootstrap.layout == crate::app::NativeLayout::Later
-            && self.arg(call, 0)? == Word::Integer(7)
-        {
-            if let Some(result) = self.start_system_prompt(call)? {
-                self.game.vm_mut().complete_call(Word::Integer(result))?;
-                return Ok(Step::BudgetExhausted);
-            }
-            return Ok(Step::Yield);
+            return Ok(step);
         }
         let function = self
             .bootstrap
@@ -917,29 +924,6 @@ impl Host {
                     }
                 }
                 0
-            }
-            56 if self.bootstrap.layout == crate::app::NativeLayout::Later => {
-                let selector = self.arg(call, 0)?.integer()?;
-                match selector {
-                    // In a TOB statement the staff-roll script handles input
-                    // itself. There is no queued native launcher command.
-                    0 if self.game.vm().tob_statement_running() => 0,
-                    8 => {
-                        // The unlock script resets presentation state before its prompt.
-                        self.graphics.hide_dialog_frame();
-                        self.input.next_tick();
-                        0
-                    }
-                    // The eyecatch script supplies its own dissolve when this query
-                    // reports that no system-controlled transition is in progress.
-                    9 if self.arg(call, 1)? == Word::Integer(3) => 0,
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            format!("unsupported Lucifen system control selector {selector}"),
-                        ));
-                    }
-                }
             }
             57..=63 => return self.string_call(call).map(Some),
             67 => (self.effect_number(call, 0)? as f32).to_bits() as i32,
@@ -3344,8 +3328,39 @@ impl Host {
             ));
         }
         let name = self.resource_name(call, 1)?;
-        self.tob_execution = Some(self.load_tob_scene(&name)?);
+        if !self.start_tob_restore()? {
+            self.start_tob_scene(name)?;
+        }
         Ok(Step::BudgetExhausted)
+    }
+
+    fn start_tob_scene(&mut self, name: String) -> io::Result<()> {
+        let scene = self.load_tob_scene(&name)?;
+        let entry = tob::TobHistory::variables(self.game.vm())?;
+        self.tob_history = Some(tob::TobHistory::begin(name, entry));
+        self.tob_execution = Some(scene);
+        Ok(())
+    }
+
+    fn start_tob_restore(&mut self) -> io::Result<bool> {
+        let Some(checkpoint) = self.slot_checkpoint.as_deref() else {
+            return Ok(false);
+        };
+        if !tob::TobRestore::is_checkpoint(checkpoint) {
+            return Ok(false);
+        }
+        let variables = tob::TobHistory::variables(self.game.vm())?;
+        let Some(restore) = tob::TobRestore::decode(checkpoint, variables)? else {
+            return Ok(false);
+        };
+        let scene = self.load_tob_scene(restore.root_scene())?;
+        restore.apply_entry(self.game.vm_mut())?;
+        self.channels.lock().unwrap().stop_music();
+        self.slot_checkpoint = None;
+        self.tob_history = None;
+        self.tob_restore = Some(restore);
+        self.tob_execution = Some(scene);
+        Ok(true)
     }
 
     fn play_music(
@@ -3878,6 +3893,9 @@ impl Host {
     }
 
     fn skip_key(&self, edge: bool) -> bool {
+        if self.tob_restore.is_some() {
+            return true;
+        }
         let keys = if self.application_options.get(4, 0).unwrap_or(0) != 0 {
             [0x1d, 0x9d]
         } else {
@@ -5227,6 +5245,27 @@ impl Host {
         Some(name)
     }
 
+    fn tob_slot_file_name(group: i32, slot: i32) -> String {
+        format!("shinkiemu-tob-slot-{group:02}-{slot:02}.sav")
+    }
+
+    fn tob_slot_file(name: &str) -> bool {
+        name.starts_with("shinkiemu-tob-slot-")
+    }
+
+    fn preferred_slot_name(&self, group: i32, slot: i32) -> io::Result<Option<String>> {
+        let Some(native) = self.slot_file_name(group, slot) else {
+            return Ok(None);
+        };
+        if self.bootstrap.layout == crate::app::NativeLayout::Later {
+            let portable = Self::tob_slot_file_name(group, slot);
+            if self.system.save_root.join(&portable).try_exists()? {
+                return Ok(Some(portable));
+            }
+        }
+        Ok(Some(native))
+    }
+
     fn slot_config_group(&self, group: i32) -> i32 {
         if self.bootstrap.layout != crate::app::NativeLayout::Earlier {
             return group;
@@ -5240,7 +5279,7 @@ impl Host {
 
     fn existing_slot_name(&self, group: i32, slot: i32) -> io::Result<Option<String>> {
         if slot >= 0 {
-            return Ok(self.slot_file_name(group, slot));
+            return self.preferred_slot_name(group, slot);
         }
         let Some((head, first)) = self
             .application_options
@@ -5251,8 +5290,9 @@ impl Host {
         let length = 10 - first;
         for distance in 1..=length {
             let slot = (head - first - distance).rem_euclid(length) + first;
-            let name = self.slot_file_name(group, slot).unwrap();
-            if self.system.save_root.join(&name).try_exists()? {
+            if let Some(name) = self.preferred_slot_name(group, slot)?
+                && self.system.save_root.join(&name).try_exists()?
+            {
                 return Ok(Some(name));
             }
         }
@@ -5274,30 +5314,70 @@ impl Host {
     }
 
     fn read_slot(&mut self, call: NativeCall) -> io::Result<i32> {
-        self.read_slot_at(self.arg(call, 0)?.integer()?, self.arg(call, 1)?.integer()?)
+        let group = self.arg(call, 0)?.integer()?;
+        let slot = self.arg(call, 1)?.integer()?;
+        if self.bootstrap.layout != crate::app::NativeLayout::Later {
+            return self.read_slot_at(group, slot);
+        }
+        // SAVELOAD selects a slot before MAIN runs GameReset. The subsequent
+        // (-1, 0) request reapplies that same payload instead of opening a file.
+        let selected = self.later_selected_slot.take();
+        if (group, slot) == (-1, 0) {
+            return match selected {
+                Some(slot) => Ok(self.apply_loaded_slot(&slot)),
+                None => Ok(-1),
+            };
+        }
+        let Some(name) = self.existing_slot_name(group, slot)? else {
+            return Ok(-1);
+        };
+        self.read_slot_named(&name, true)
     }
 
     fn read_slot_at(&mut self, group: i32, slot: i32) -> io::Result<i32> {
         let Some(name) = self.existing_slot_name(group, slot)? else {
             return Ok(-1);
         };
-        let Some(bytes) = self.read_save_file(&name)? else {
+        self.read_slot_named(&name, false)
+    }
+
+    fn read_story_slot_at(&mut self, group: i32, slot: i32) -> io::Result<i32> {
+        self.read_slot_named(&Self::tob_slot_file_name(group, slot), false)
+    }
+
+    fn read_slot_named(&mut self, name: &str, remember_for_main: bool) -> io::Result<i32> {
+        let Some(bytes) = self.read_save_file(name)? else {
             return Ok(1);
         };
-        let signature = self.slot_signature()?;
+        let signature = if Self::tob_slot_file(name) {
+            *b"LTF1"
+        } else {
+            self.slot_signature()?
+        };
         let slot = match shinki_emu_lucifen_formats::SaveSlot::decode(&bytes, signature) {
             Ok(slot) => slot,
             Err(_) => return Ok(3),
         };
+        let result = self.apply_loaded_slot(&slot);
+        if result == 0 && remember_for_main {
+            self.later_selected_slot = Some(slot);
+        }
+        Ok(result)
+    }
+
+    fn apply_loaded_slot(&mut self, slot: &shinki_emu_lucifen_formats::SaveSlot) -> i32 {
         if self.restore_slot_state(&slot.state).is_err() {
-            return Ok(4);
+            return 4;
         }
         self.slot_chapter = slot.chapter;
         self.slot_summary = slot.summary;
-        Ok(0)
+        0
     }
 
     fn edit_slot(&mut self, call: NativeCall) -> io::Result<i32> {
+        if self.tob_restore.is_some() {
+            return Ok(0);
+        }
         let group = self.arg(call, 0)?.integer()?;
         let index = self.arg(call, 1)?.integer()?;
         let Some(source) = self.existing_slot_name(group, index)? else {
@@ -5323,10 +5403,15 @@ impl Host {
             return Ok(if call.function == 46 { 1 } else { 3 });
         };
         if call.function == 47 {
-            let Some(target) =
-                self.slot_file_name(self.arg(call, 2)?.integer()?, self.arg(call, 3)?.integer()?)
-            else {
+            let target_group = self.arg(call, 2)?.integer()?;
+            let target_slot = self.arg(call, 3)?.integer()?;
+            let Some(native) = self.slot_file_name(target_group, target_slot) else {
                 return Ok(3);
+            };
+            let target = if Self::tob_slot_file(&source) {
+                Self::tob_slot_file_name(target_group, target_slot)
+            } else {
+                native
             };
             if target == source {
                 return Ok(3);
@@ -5470,11 +5555,23 @@ impl Host {
         let Some(name) = self.slot_file_name(group, index) else {
             return Ok(-1);
         };
-        let signature = self.slot_signature()?;
+        let tob_checkpoint = match &self.tob_history {
+            Some(history) if self.tob_execution.is_some() => history.checkpoint()?,
+            _ => None,
+        };
+        let portable = tob_checkpoint.is_some();
+        let (name, signature) = if portable {
+            (Self::tob_slot_file_name(group, index), *b"LTF1")
+        } else {
+            (name, self.slot_signature()?)
+        };
         let want_thumbnail = !self.thumbnail_condition(1)?;
         let mut thumbnail = Vec::with_capacity(THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 3);
         if want_thumbnail {
-            let Some(target) = self.thumbnail_surface else {
+            let Some(target) = self
+                .thumbnail_surface
+                .or_else(|| portable.then(|| self.graphics.display()))
+            else {
                 return Ok(1);
             };
             let Some(screen) = self
@@ -5495,10 +5592,18 @@ impl Host {
             thumbnail.resize(THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT * 3, 0);
         }
         let include_history = self.application_options.get(1, 6).unwrap_or(0) != 0;
+        let empty_history = crate::state::SlotHistory::default();
+        let history = if include_history {
+            &self.slot_history
+        } else {
+            &empty_history
+        };
         let state = self.game.vm_mut().encode_slot(
-            &self.slot_history,
-            include_history,
-            self.slot_checkpoint.as_deref(),
+            history,
+            include_history || portable,
+            tob_checkpoint
+                .as_deref()
+                .or(self.slot_checkpoint.as_deref()),
         )?;
         let slot = SaveSlot {
             signature,
@@ -5659,6 +5764,9 @@ impl Host {
         modified: Option<std::time::SystemTime>,
     ) -> io::Result<()> {
         use std::io::Write;
+        if self.tob_restore.is_some() {
+            return Ok(());
+        }
         std::fs::create_dir_all(&self.system.save_root)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.system.save_root)?;
         file.write_all(bytes)?;

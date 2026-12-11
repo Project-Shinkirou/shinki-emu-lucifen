@@ -12,15 +12,26 @@ use the original startup script's identifier when its launcher is unavailable.
 The option defaults to off and applies to the launcher identity check. The
 archive and save checks still apply.
 
-**Skip legacy system controls** (`skip_legacy_system_ui`) omits the original
-launcher controls and their sound registration on the affected script layout.
-The option defaults to off. Named AfterStory scenes use the separate TOB0
-execution path, which still requires an interpreter.
+**Skip legacy system controls** (`skip_legacy_system_ui`) defaults to off.
+With the controls enabled, AfterStory initializes its script bindings and
+uses the game’s UI sound clips through the SDK mixer. Right-click during an
+AfterStory scene to open the portable system menu. In Prelude, press the
+configured Cancel key while a dialogue is waiting to open it. The menu
+provides Save, Load, Return to Title, and Quit.
 
-The earlier script ABI writes core-managed `shinkiemu-slot-*.sav` records.
-Prelude's Save and Load menus use the original slot banks through the core
-dialog. The `skip_legacy_system_ui` option bypasses these dialogs and keeps
-quick saves available. Prelude's original Windows slot format is separate.
+During the story, Manager's game menu also exposes these four actions. On a
+touch screen, tap the game view to reveal the menu button in the top-right
+corner. Tap an action, then select a slot or answer the confirmation in the
+game view. The Manager actions also work with **Skip legacy system controls**
+enabled. Prelude's opening theatre has no script resume point. Saving becomes
+available once the story reaches a resumable scene.
+
+Prelude's Save and Load controls use the game’s slot banks and write
+`shinkiemu-slot-*.sav` records. The skip option bypasses the dialogs invoked by
+Prelude's script; quick saves remain available. AfterStory’s portable
+TOB saves use `shinkiemu-tob-slot-*.sav` records and restore the saved
+dialogue or choice by replaying the scene up to its recorded position. The
+script-owned load screen can also list these slots.
 
 Keep the default `cp932` setting for original Japanese archives. `gbk` is for
 translated text already repacked into the matching `.LPK` archives. Changing the

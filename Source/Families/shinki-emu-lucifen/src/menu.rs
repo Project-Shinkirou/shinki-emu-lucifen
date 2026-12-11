@@ -809,6 +809,12 @@ impl Menu {
             .is_some_and(|control| control.is_backlog)
     }
 
+    pub(crate) fn has_visible_message(&self, graphics: &Graphics) -> bool {
+        self.scroll_controls.iter().any(|(&handle, control)| {
+            control.is_backlog && control.message_active && graphics.texture_visible(handle)
+        })
+    }
+
     pub(crate) fn message_active(&self, handle: i32) -> bool {
         self.scroll_controls
             .get(&handle)

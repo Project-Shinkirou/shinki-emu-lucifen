@@ -52,8 +52,23 @@ impl Game {
     }
 
     pub(crate) fn restart_from_slot(&mut self) -> io::Result<()> {
+        self.restart_main(1)
+    }
+
+    pub(crate) fn restart_prelude_at_title(&mut self) -> io::Result<()> {
+        // Prelude's MAIN runs GameReset and goes to the title when the
+        // restart mode is negative, without marking the first story as read.
+        self.restart_main(-1)
+    }
+
+    pub(crate) fn finish_from_menu(&mut self) {
+        self.transition = None;
+        self.vm.finish_from_host();
+    }
+
+    fn restart_main(&mut self, mode: i32) -> io::Result<()> {
         let main = self.assets.read("script/main.sob", SCRIPT_LIMIT)?;
-        self.vm.restart_from_slot(&main)?;
+        self.vm.restart_main(&main, mode)?;
         self.transition = None;
         Ok(())
     }

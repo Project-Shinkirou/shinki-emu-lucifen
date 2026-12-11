@@ -198,6 +198,11 @@ impl Input {
         }
     }
 
+    pub(crate) fn cancel_pressed(&self) -> bool {
+        self.action(5, true) != 0
+            || scancode(KeyCode::Escape).is_some_and(|scan| self.key_edges[scan])
+    }
+
     pub(crate) fn action(&self, action: i32, edge: bool) -> i32 {
         let Some(bindings) = self.bindings.get(action as usize) else {
             return 0;

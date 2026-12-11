@@ -464,6 +464,11 @@ impl Vm {
         self.finished = true;
     }
 
+    pub(crate) fn finish_from_host(&mut self) {
+        self.pending = None;
+        self.finish();
+    }
+
     pub(crate) fn execute_tob_expression(
         &mut self,
         expression: TobProgram<'_>,
@@ -564,7 +569,7 @@ impl Vm {
         self.finished = false;
     }
 
-    pub(crate) fn restart_from_slot(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn restart_main(&mut self, bytes: &[u8], mode: i32) -> io::Result<()> {
         let script = Sob::parse(bytes)?;
         if script.kind != ModuleKind::Script {
             return Err(invalid("expected a SOB0 program"));
@@ -581,9 +586,8 @@ impl Vm {
                     _ => true,
                 }
         });
-        // The original save dialog reloads MAIN in load mode. MAIN reads
-        // user variable 1 before deciding between GameReset and GameInit.
-        self.memory.insert(Address::User(1), Word::Integer(1));
+        // MAIN reads user variable 1 before choosing its restart path.
+        self.memory.insert(Address::User(1), Word::Integer(mode));
         self.stack.fill(0);
         self.sp = 4;
         self.cursor = (0, 0);
@@ -1295,6 +1299,13 @@ mod tests {
             Step::Calling(NativeCall { function: 793, .. })
         ));
         vm
+    }
+
+    #[test]
+    fn quitting_from_the_host_discards_the_waiting_scene_call() {
+        let mut vm = parked_tob_vm();
+        vm.finish_from_host();
+        assert!(matches!(vm.advance(16).unwrap(), Step::Finished));
     }
 
     #[test]

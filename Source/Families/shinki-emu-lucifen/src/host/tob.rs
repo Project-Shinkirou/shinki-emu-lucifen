@@ -9,10 +9,12 @@ use std::{collections::BTreeSet, io};
 
 mod actors;
 mod backdrop;
+mod checkpoint;
 mod choice;
 mod message;
 pub(super) use actors::Actor;
 pub(super) use backdrop::Backdrop;
+pub(super) use checkpoint::{TobHistory, TobRestore};
 pub(super) use message::MessageWindow;
 
 const FIRST_SCENARIO_EFFECT_CHANNEL: i32 = 7;
@@ -67,26 +69,36 @@ impl TobExecution {
     }
 
     pub(super) fn advance(&mut self, host: &mut Host) -> io::Result<Progress> {
+        if let Some(replay) = &mut host.tob_restore {
+            replay.advance_step()?;
+        }
         if self.poll_line(host)? {
             return Ok(Progress::Wait);
         }
         if let Some(wait) = &self.wait {
+            let replaying = host.tob_restore.is_some();
+            let skip = replaying || host.skip_key(false);
             let active = match *wait {
-                WaitFor::Transition(target) => host.graphics.transition_active(target),
+                WaitFor::Transition(target) => {
+                    if replaying {
+                        host.graphics.finish_transition(target);
+                    }
+                    host.graphics.transition_active(target)
+                }
                 WaitFor::SkippableTransition(target) => {
-                    if host.skip_key(false) {
+                    if skip {
                         host.graphics.finish_transition(target);
                     }
                     host.graphics.transition_active(target)
                 }
                 WaitFor::Motion(handle) => {
-                    if host.skip_key(false) {
+                    if skip {
                         host.effects.stop(handle, &mut host.graphics);
                     }
                     host.effects.playing(handle)
                 }
                 WaitFor::ActorMotions(handles) => {
-                    if host.skip_key(false) {
+                    if skip {
                         for handle in handles.into_iter().flatten() {
                             host.effects.stop(handle, &mut host.graphics);
                         }
@@ -97,11 +109,11 @@ impl TobExecution {
                         .any(|handle| host.effects.playing(handle))
                 }
                 WaitFor::Time { start, duration } => {
-                    !host.skip_key(false) && host.timers.now().wrapping_sub(start) < duration
+                    !skip && host.timers.now().wrapping_sub(start) < duration
                 }
                 WaitFor::MusicFade => {
                     let mut channels = host.channels.lock().unwrap();
-                    if host.skip_key(false) {
+                    if skip {
                         channels.stop_music();
                         false
                     } else {
@@ -110,7 +122,7 @@ impl TobExecution {
                 }
                 WaitFor::SoundEffect(channel) => {
                     let mut channels = host.channels.lock().unwrap();
-                    if host.skip_key(false) {
+                    if skip {
                         channels.stop(channel);
                         false
                     } else {
@@ -119,7 +131,7 @@ impl TobExecution {
                 }
                 WaitFor::MessageFade { start, duration } => {
                     let elapsed = host.timers.now().wrapping_sub(start);
-                    if elapsed >= duration || host.skip_key(false) {
+                    if elapsed >= duration || skip {
                         host.hide_tob_message();
                         host.set_tob_message_opacity(255);
                         false
@@ -137,7 +149,7 @@ impl TobExecution {
         }
         let position = self.offset;
         let Some((record, next)) = TobRecord::read(&self.stream, position)? else {
-            return Ok(self.finish_scene(host));
+            return self.finish_scene(host);
         };
         self.offset = next;
         let command = match record.kind {
@@ -156,6 +168,7 @@ impl TobExecution {
             }
         };
         let operands = command.operands()?;
+        let qualified = !matches!(&command.qualifier, TobQualifier::None);
         let condition = match command.qualifier {
             TobQualifier::None => true,
             TobQualifier::Words([variable, expected]) => {
@@ -165,6 +178,11 @@ impl TobExecution {
                 .game
                 .vm_mut()
                 .execute_tob_expression(TobProgram::expression(first, second))?,
+        };
+        let condition = if qualified {
+            self.checkpoint_predicate(host, position, condition)?
+        } else {
+            condition
         };
         if !condition {
             return Ok(Progress::Continue);
@@ -205,7 +223,7 @@ impl TobExecution {
                 }
             }
             (9, [TobOperand::Omitted, TobOperand::Omitted]) => {
-                return Ok(self.finish_scene(host));
+                return self.finish_scene(host);
             }
             (12, [TobOperand::Integer(id)]) => {
                 let id = u32::try_from(*id)
@@ -227,19 +245,31 @@ impl TobExecution {
             (14, []) if self.line.text.is_some() && self.choice.is_none() => {
                 self.choice = Some(choice::Draft::default());
             }
-            (16, []) => {
-                let Some(message::LineStage::Numbered(id)) = self.line_stage else {
-                    return Err(self.unsupported(position, "dialogue wait without a line number"));
+            (16 | 17, []) => {
+                let id = if opcode == 16 {
+                    let Some(message::LineStage::Numbered(id)) = self.line_stage else {
+                        return Err(
+                            self.unsupported(position, "dialogue wait without a line number")
+                        );
+                    };
+                    id
+                } else {
+                    let Some(id) = self.choice.as_ref().and_then(choice::Draft::ready) else {
+                        return Err(self.unsupported(position, "incomplete choice"));
+                    };
+                    id
                 };
-                self.line_stage = Some(message::LineStage::Starting(id));
-                return Ok(Progress::Wait);
-            }
-            (17, []) => {
-                let Some(id) = self.choice.as_ref().and_then(choice::Draft::ready) else {
-                    return Err(self.unsupported(position, "incomplete choice"));
-                };
-                self.line_stage = Some(message::LineStage::Starting(id));
-                return Ok(Progress::Wait);
+                self.checkpoint_line(host, id)?;
+                if host.tob_restore.is_some() {
+                    if self.choice.is_some() {
+                        self.replay_choice(host)?;
+                    }
+                    self.line = message::Draft::default();
+                    self.line_stage = None;
+                } else {
+                    self.line_stage = Some(message::LineStage::Starting(id));
+                    return Ok(Progress::Wait);
+                }
             }
             (4, [TobOperand::Embedded { first, second }])
                 if matches!(command.qualifier, TobQualifier::None) =>
@@ -1519,13 +1549,18 @@ impl TobExecution {
         Ok(Progress::Continue)
     }
 
-    fn finish_scene(&mut self, host: &mut Host) -> Progress {
+    fn finish_scene(&mut self, host: &mut Host) -> io::Result<Progress> {
         self.discard_prepared_scene(host);
         if let Some(caller) = self.caller.take() {
             *self = *caller;
-            Progress::Continue
+            Ok(Progress::Continue)
+        } else if host.tob_restore.is_some() {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Lucifen TOB scene ended before the saved line",
+            ))
         } else {
-            Progress::End
+            Ok(Progress::End)
         }
     }
 
@@ -1561,6 +1596,9 @@ impl TobExecution {
         repeat: bool,
         fade_ms: u32,
     ) -> io::Result<()> {
+        if host.tob_restore.is_some() && !repeat {
+            return Ok(());
+        }
         let path = path.strip_suffix(&[0]).unwrap_or(path);
         let path = encoding_rs::SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(path)
@@ -1715,6 +1753,45 @@ impl TobExecution {
 }
 
 impl Host {
+    pub(super) fn discard_tob_presentation(&mut self) -> io::Result<()> {
+        let Some(scene) = self.tob_execution.take() else {
+            return Ok(());
+        };
+        let mut scene = Some(scene);
+        while let Some(mut current) = scene {
+            current.discard_prepared_scene(self);
+            current.discard_choice(self);
+            scene = current.caller.take().map(|caller| *caller);
+        }
+        self.tob_history = None;
+        self.tob_restore = None;
+        self.stop_tob_background_motion();
+        self.stop_tob_quake();
+        self.stop_tob_noise();
+        if let Some(particles) = self.tob_particle_effect.take() {
+            self.effects.stop(particles, &mut self.graphics);
+        }
+        for actor in std::mem::take(&mut self.tob_actors) {
+            if let Some(motion) = actor.motion {
+                self.effects.stop(motion, &mut self.graphics);
+            }
+            for texture in [actor.visible, actor.staged].into_iter().flatten() {
+                self.graphics.free_texture(texture);
+            }
+        }
+        self.discard_tob_message();
+        self.tob_play_voice(None)?;
+        {
+            let mut channels = self.channels.lock().unwrap();
+            for channel in FIRST_SCENARIO_EFFECT_CHANNEL..=FIRST_SCENARIO_EFFECT_CHANNEL + 3 {
+                channels.unload(channel);
+            }
+        }
+        let display = self.graphics.display();
+        self.graphics.finish_transition(display);
+        self.discard_tob_backdrop(display)
+    }
+
     fn take_tob_actor_motions(&mut self, slot: &TobOperand<'_>) -> [Option<i32>; 5] {
         std::array::from_fn(|index| {
             if matches!(slot, TobOperand::Integer(selected) if *selected as usize != index) {

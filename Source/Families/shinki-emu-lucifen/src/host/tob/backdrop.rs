@@ -146,6 +146,16 @@ pub(super) fn apply_bitmap_tone(graphics: &mut Graphics, bitmap: i32, tone: i32)
 }
 
 impl Host {
+    pub(super) fn discard_tob_backdrop(&mut self, target: i32) -> io::Result<()> {
+        let had_image = self.tob_backdrop.source.is_some();
+        self.reset_tob_backdrop(None);
+        if had_image {
+            self.graphics
+                .set_background_image(target, 0, [0, 0], false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reset_tob_backdrop(&mut self, source: Option<i32>) {
         let previous = std::mem::replace(
             &mut self.tob_backdrop,

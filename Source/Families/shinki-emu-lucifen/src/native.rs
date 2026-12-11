@@ -1,4 +1,4 @@
-use crate::{Host, Step, Surface, graphics::OutputRequest, sound::AudioControl};
+use crate::{Host, Step, Surface, graphics::OutputRequest, host::StoryAction, sound::AudioControl};
 use serde::Deserialize;
 use shinki_emu_abi as abi;
 use shinki_emu_lucifen_formats::{FORMAT_ID, Sob};
@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -261,6 +261,38 @@ static PATCH_TRANSFORM: abi::PatchTransformV1 = abi::PatchTransformV1 {
     transform: Some(transform),
 };
 
+const MENU_SAVE: u32 = abi::CONTROL_CORE_BASE;
+const MENU_LOAD: u32 = abi::CONTROL_CORE_BASE + 1;
+const MENU_TITLE: u32 = abi::CONTROL_CORE_BASE + 2;
+const MENU_QUIT: u32 = abi::CONTROL_CORE_BASE + 3;
+static SESSION_MENU_ITEMS: [abi::SessionMenuItem; 4] = [
+    abi::SessionMenuItem {
+        control: MENU_SAVE,
+        icon: abi::MENU_ICON_SAVE,
+        label: abi::Bytes::from_static("存档…".as_bytes()),
+    },
+    abi::SessionMenuItem {
+        control: MENU_LOAD,
+        icon: abi::MENU_ICON_LOAD,
+        label: abi::Bytes::from_static("读档…".as_bytes()),
+    },
+    abi::SessionMenuItem {
+        control: MENU_TITLE,
+        icon: abi::MENU_ICON_GENERIC,
+        label: abi::Bytes::from_static("返回标题…".as_bytes()),
+    },
+    abi::SessionMenuItem {
+        control: MENU_QUIT,
+        icon: abi::MENU_ICON_GENERIC,
+        label: abi::Bytes::from_static("退出游戏…".as_bytes()),
+    },
+];
+static SESSION_MENU: abi::SessionMenuApi = abi::SessionMenuApi {
+    header: abi::SessionMenuApi::HEADER,
+    items: SESSION_MENU_ITEMS.as_ptr(),
+    count: SESSION_MENU_ITEMS.len(),
+};
+
 #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
 static ANDROID_CONTEXT: abi::AndroidContextV1 = abi::AndroidContextV1 {
     header: abi::Header::of::<abi::AndroidContextV1>(),
@@ -451,6 +483,7 @@ struct Shared {
     surface: OnceLock<abi::SurfaceInfo>,
     leases: Arc<AtomicUsize>,
     state: Mutex<abi::SessionState>,
+    story_actions_available: AtomicU8,
 }
 
 impl Shared {
@@ -463,6 +496,7 @@ impl Shared {
 enum Command {
     Control(u32),
     Input(Vec<RuntimeEvent>),
+    Story(StoryAction),
 }
 
 struct Session {
@@ -590,6 +624,7 @@ unsafe extern "C" fn open(
                 output_epoch: 1,
                 error: abi::Error::default(),
             }),
+            story_actions_available: AtomicU8::new(0),
         });
         let (ready, result) = mpsc::sync_channel(1);
         let (commands, receiver) = mpsc::sync_channel(64);
@@ -620,6 +655,9 @@ unsafe extern "C" fn open(
                 } else if let Ok(mut state) = worker_state.state.lock() {
                     state.state = abi::SESSION_FINISHED;
                 }
+                worker_state
+                    .story_actions_available
+                    .store(0, Ordering::Release);
                 worker_state.services.invalidate();
             })
             .map_err(runtime_error)?;
@@ -692,6 +730,11 @@ fn run(
         while let Ok(command) = commands.try_recv() {
             match command {
                 Command::Input(input) => host.receive_input(input),
+                Command::Story(action) => {
+                    if !paused {
+                        host.open_session_action(action).map_err(runtime_error)?;
+                    }
+                }
                 Command::Control(control) => {
                     paused = control == abi::CONTROL_PAUSE;
                     host.set_suspended(paused);
@@ -756,6 +799,14 @@ fn run(
                 }
             }
         }
+        shared.story_actions_available.store(
+            if yielded {
+                host.session_actions_available()
+            } else {
+                0
+            },
+            Ordering::Release,
+        );
         if paused {
             thread::park();
             frame_deadline = Instant::now();
@@ -819,12 +870,32 @@ unsafe extern "C" fn control(
 ) -> abi::Status {
     boundary(error, || {
         let session = unsafe { borrow_session(session) }?;
-        if !matches!(command, abi::CONTROL_PAUSE | abi::CONTROL_RESUME) {
-            return Err(failure(abi::UNSUPPORTED));
+        let command = match command {
+            abi::CONTROL_PAUSE | abi::CONTROL_RESUME => Command::Control(command),
+            MENU_SAVE => Command::Story(StoryAction::Save),
+            MENU_LOAD => Command::Story(StoryAction::Load),
+            MENU_TITLE => Command::Story(StoryAction::ReturnToTitle),
+            MENU_QUIT => Command::Story(StoryAction::Quit),
+            _ => return Err(failure(abi::UNSUPPORTED)),
+        };
+        if let Command::Story(action) = command
+            && session
+                .shared
+                .story_actions_available
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |available| {
+                    (available & action.bit() != 0).then_some(0)
+                })
+                .is_err()
+        {
+            return Err(NativeFailure::new(
+                abi::INVALID_STATE,
+                "SHINKI_EMU_LUCIFEN_STORY_ACTION_UNAVAILABLE",
+                "This action is unavailable at the current story position or while a dialog is open",
+            ));
         }
         session
             .commands
-            .try_send(Command::Control(command))
+            .try_send(command)
             .map_err(|_| failure(abi::CAPACITY))?;
         if let Some(worker) = &session.worker {
             worker.thread().unpark();
@@ -952,6 +1023,10 @@ unsafe extern "C" fn extension(
     #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
     if name == abi::ANDROID_CONTEXT_EXTENSION && version == abi::ANDROID_CONTEXT_VERSION {
         unsafe { output.write(std::ptr::from_ref(&ANDROID_CONTEXT).cast()) };
+        return abi::OK;
+    }
+    if name == abi::SESSION_MENU_EXTENSION && version == abi::SESSION_MENU_VERSION {
+        unsafe { output.write(std::ptr::from_ref(&SESSION_MENU).cast()) };
         return abi::OK;
     }
     if name != abi::PATCH_TRANSFORM_EXTENSION || version != abi::PATCH_TRANSFORM_VERSION {
