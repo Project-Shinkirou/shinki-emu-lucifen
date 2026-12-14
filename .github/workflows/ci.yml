@@ -1,9 +1,10 @@
 name: Lucifen native CI
 on:
   push:
-    branches: ['**']
-    tags: ['**']
+    tags: ['[0-9]+.[0-9]+.[0-9]+*']
   pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', '**/*.rst']
   workflow_dispatch:
     inputs:
       version:
@@ -14,6 +15,10 @@ on:
         description: Upload the CI artifact in a public repository after license review
         type: boolean
         default: false
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -50,15 +55,20 @@ jobs:
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
     name: ${{ matrix.target }}
     strategy:
+      max-parallel: 2
       fail-fast: false
       matrix:
-        include:
-          - { target: x86_64-pc-windows-msvc, runner: windows-2022 }
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
-          - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-apple-darwin, runner: macos-15-intel }
-          - { target: aarch64-linux-android, runner: ubuntu-24.04 }
-          - { target: x86_64-linux-android, runner: ubuntu-24.04 }
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+            '[{"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-24.04"}]' ||
+            '[
+              {"target": "x86_64-pc-windows-msvc", "runner": "windows-2022"},
+              {"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-24.04"},
+              {"target": "aarch64-apple-darwin", "runner": "macos-15"},
+              {"target": "x86_64-apple-darwin", "runner": "macos-15-intel"},
+              {"target": "aarch64-linux-android", "runner": "ubuntu-24.04"},
+              {"target": "x86_64-linux-android", "runner": "ubuntu-24.04"}
+            ]') }}
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -258,9 +268,10 @@ jobs:
   ios:
     needs: release-inputs
     if: >-
-      !cancelled() && (needs.release-inputs.result == 'success' ||
+      github.event_name != 'pull_request' && !cancelled() && (needs.release-inputs.result == 'success' ||
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
     strategy:
+      max-parallel: 2
       fail-fast: false
       matrix:
         include:
