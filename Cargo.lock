@@ -1571,7 +1571,8 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kira"
 version = "0.12.5"
-source = "git+https://github.com/Project-Shinkirou/kira.git?rev=d3b2c85160361adcd7c899bfd91c09b31cf7979c#d3b2c85160361adcd7c899bfd91c09b31cf7979c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aae7115ef1161313b8f71f49487702a662ab333bd2a47bf69af410b69112a519"
 dependencies = [
  "atomic-arena",
  "glam",
