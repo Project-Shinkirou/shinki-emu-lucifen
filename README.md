@@ -46,7 +46,7 @@ and requires no game session or filesystem access.
 
 ## Build and test
 
-Check out ShinkiEMU-CoreKit in `../CoreKit`. The fonts are included in this checkout. On Windows, use an x64 MSVC developer shell. On Linux, install the native build dependencies listed in [CI](.github/workflows/ci.yml), including ALSA development headers. On macOS, install the Xcode command-line tools and NASM, and set `MACOSX_DEPLOYMENT_TARGET=13.0` to match CI.
+Check out ShinkiEMU-CoreKit in `../CoreKit`. The fonts are included in this checkout. On Windows, use an x64 MSVC developer shell. On Linux, install the native build dependencies listed in [CI](.github/workflows/ci.yml), including ALSA development headers. On macOS, install the Xcode command-line tools and NASM, and set `MACOSX_DEPLOYMENT_TARGET=14.2` to match CI.
 
 Set `target` to the native Rust target for your machine and run from the repository root.
 

@@ -140,7 +140,7 @@ jobs:
           if [[ "$TARGET" == x86_64-apple-darwin ]]; then
             brew install nasm
           fi
-          printf 'MACOSX_DEPLOYMENT_TARGET=13.0\n' >> "$GITHUB_ENV"
+          printf 'MACOSX_DEPLOYMENT_TARGET=14.2\n' >> "$GITHUB_ENV"
       - name: Set up Android cross-build tools
         if: endsWith(matrix.target, '-linux-android')
         shell: bash
@@ -211,7 +211,7 @@ jobs:
           --target $env:TARGET --mode standalone
           --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
           --output $env:CORE_ARTIFACT
-      - name: Check the staged macOS dylib and its 13.0 floor
+      - name: Check the staged macOS dylib and its 14.2 floor
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -219,13 +219,8 @@ jobs:
           dylib="$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
           codesign --verify --strict "$dylib"
           test "$(otool -D "$dylib" | tail -n 1)" = '@rpath/libshinki_emu_lucifen.dylib'
-          xcrun vtool -show-build "$dylib" | awk '$1 == "minos" {print $2}' | grep -x '13.0'
+          xcrun vtool -show-build "$dylib" | awk '$1 == "minos" {print $2}' | grep -Fx '14.2'
           xcrun nm -gUj "$dylib" | grep -x '_shinki_emu_query'
-          imports=$(xcrun nm -m -u "$dylib")
-          if grep -E '_(AudioHardware(Create|Destroy)ProcessTap|OBJC_CLASS_\$_CATapDescription)' <<< "$imports" | grep -v 'weak'; then
-            echo 'Lucifen imports macOS 14.2 process-tap symbols strongly on a macOS 13.0 build.' >&2
-            exit 1
-          fi
       - name: Check the staged Android ELF
         if: endsWith(matrix.target, '-linux-android')
         shell: bash

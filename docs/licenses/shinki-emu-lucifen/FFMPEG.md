@@ -21,7 +21,7 @@ Historical ShinkiEMU fonts and media fixtures are kept as Git LFS pointers in th
 
    ```sh
    # macOS only (Bash)
-   export MACOSX_DEPLOYMENT_TARGET=13.0
+   export MACOSX_DEPLOYMENT_TARGET=14.2
 
    # macOS, Windows, or Linux desktop
    cargo build --locked --release --lib -p shinki-emu-core-shinki-emu-lucifen --target TARGET
