@@ -529,7 +529,8 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "git+https://github.com/Project-Shinkirou/cpal?rev=39fe63fccf3a60ccd1e752006e3fea1d28e52fe9#39fe63fccf3a60ccd1e752006e3fea1d28e52fe9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
 dependencies = [
  "alsa",
  "block2",
@@ -538,7 +539,6 @@ dependencies = [
  "jni",
  "js-sys",
  "libc",
- "libloading 0.8.9",
  "mach2",
  "ndk",
  "ndk-context",
@@ -1571,7 +1571,8 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kira"
 version = "0.12.5"
-source = "git+https://github.com/Project-Shinkirou/kira.git?rev=d3b2c85160361adcd7c899bfd91c09b31cf7979c#d3b2c85160361adcd7c899bfd91c09b31cf7979c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aae7115ef1161313b8f71f49487702a662ab333bd2a47bf69af410b69112a519"
 dependencies = [
  "atomic-arena",
  "glam",
@@ -2667,6 +2668,7 @@ dependencies = [
 [[package]]
 name = "roukaku-asset"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "camino",
  "roukaku-core",
@@ -2680,6 +2682,7 @@ dependencies = [
 [[package]]
 name = "roukaku-byte-source"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2691,6 +2694,7 @@ dependencies = [
 [[package]]
 name = "roukaku-core"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "blake3",
  "hex",
@@ -2707,6 +2711,7 @@ dependencies = [
 [[package]]
 name = "roukaku-media"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "image",
  "js-sys",
@@ -2734,6 +2739,7 @@ dependencies = [
 [[package]]
 name = "roukaku-media-core"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "roukaku-byte-source",
  "roukaku-core",
@@ -2746,6 +2752,7 @@ dependencies = [
 [[package]]
 name = "roukaku-observability"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "file-rotate",
  "libc",
@@ -2765,6 +2772,7 @@ dependencies = [
 [[package]]
 name = "roukaku-package"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "aes-gcm-siv",
  "hkdf",
@@ -2788,6 +2796,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "objc2",
  "objc2-avf-audio",
@@ -2809,6 +2818,7 @@ dependencies = [
 [[package]]
 name = "roukaku-platform-common"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "base16ct",
  "directories",
@@ -2834,6 +2844,7 @@ dependencies = [
 [[package]]
 name = "roukaku-plugin-abi"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2844,6 +2855,7 @@ dependencies = [
 [[package]]
 name = "roukaku-property-derive"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2853,6 +2865,7 @@ dependencies = [
 [[package]]
 name = "roukaku-target"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "roukaku-core",
  "schemars",
@@ -2865,6 +2878,7 @@ dependencies = [
 [[package]]
 name = "roukaku-text"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "cosmic-text",
  "roukaku-core",
@@ -2879,6 +2893,7 @@ dependencies = [
 [[package]]
 name = "roukaku-ui-core"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "postcard",
  "roukaku-core",
@@ -2890,6 +2905,7 @@ dependencies = [
 [[package]]
 name = "roukaku-worker-budget"
 version = "0.1.0"
+source = "git+https://github.com/Project-Shinkirou/RoukakuEngine?rev=4dcf89ad63e3fe5d851d56c9e072863fefc8def4#4dcf89ad63e3fe5d851d56c9e072863fefc8def4"
 dependencies = [
  "tokio",
 ]

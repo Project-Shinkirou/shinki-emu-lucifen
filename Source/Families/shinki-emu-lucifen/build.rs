@@ -22,7 +22,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let mut manifest = CoreBuildManifest::new("shinki.emu.lucifen", "rust-cdylib")?;
-    for name in ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"] {
+    for name in [
+        "LICENSE-GPL-3.0",
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+        "THIRD_PARTY_NOTICES.md",
+    ] {
         manifest.licenses.push(BuildAsset {
             source: root.join(name),
             dest: format!("licenses/shinki.emu.lucifen/{name}"),

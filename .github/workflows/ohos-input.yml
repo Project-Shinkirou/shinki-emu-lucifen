@@ -26,9 +26,9 @@ permissions:
 
 jobs:
   prepare:
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@0cc68f18e56de06c5f8807c63cd2f859cbe0fca8
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/first-party-ohos.yml@a01270fed9b5d5c934efe4b5884e8c0687d85141
     with:
-      corekit-rev: 0cc68f18e56de06c5f8807c63cd2f859cbe0fca8
+      corekit-rev: a01270fed9b5d5c934efe4b5884e8c0687d85141
       kind: lucifen
       version: ${{ inputs.version }}
       upload: ${{ inputs.upload }}
