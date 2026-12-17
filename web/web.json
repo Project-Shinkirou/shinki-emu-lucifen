@@ -1,0 +1,19 @@
+{
+  "plugin_id": "shinki.emu.lucifen",
+  "family_id": "lucifen",
+  "display_name": "Shinki Lucifen",
+  "version": "0.1.0-web.1",
+  "prebuilt": "out",
+  "license": "MIT OR Apache-2.0",
+  "licenses": [
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
+  "userFiles": [
+    ".shinki/lucifen/",
+    "SAVEDATA/",
+    "USER.CFG",
+    "APP_CFG.DAT"
+  ],
+  "abi_layout": "53484b4900040001"
+}

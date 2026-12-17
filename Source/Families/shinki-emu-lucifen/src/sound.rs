@@ -1,9 +1,17 @@
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
+#[cfg(not(target_arch = "wasm32"))]
 mod output;
 mod presentation;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use output::AudioControl;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use worker::AudioControl;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
+#[cfg(target_arch = "wasm32")]
+#[path = "sound/browser.rs"]
 mod worker;
 use presentation::{PlaybackSpan, Presentation};
 pub(crate) use worker::Mixer;
@@ -780,4 +788,31 @@ mod tests {
         assert!(!channels.handle_playing(handle));
         assert_eq!(channels.time_ms(handle, false), 150);
     }
+}
+
+fn mix_output(
+    channels: &std::sync::Mutex<Channels>,
+    movie: Option<std::sync::Arc<std::sync::Mutex<crate::movie::MovieAudio>>>,
+    samples: &mut [f32],
+    accepted: u64,
+    played: u64,
+    enabled: bool,
+) -> std::io::Result<bool> {
+    samples.fill(0.0);
+    let mut active = {
+        let mut channels = channels.lock().unwrap();
+        channels.present(played);
+        enabled && channels.mix(samples, accepted)
+    };
+    if let Some(movie) = movie {
+        let mut movie = movie.lock().unwrap();
+        movie.present(played);
+        active |= enabled && movie.mix(samples, accepted)?;
+    }
+    if active {
+        for sample in samples {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+    }
+    Ok(active)
 }

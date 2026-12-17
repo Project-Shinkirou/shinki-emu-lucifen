@@ -27,6 +27,8 @@ pub use game::Game;
 pub use graphics::{Graphics, Surface};
 pub use host::Host;
 pub use native::lucifen_query;
+#[cfg(target_arch="wasm32")]
+pub use native::shinki_lucifen_pcm;
 #[cfg(feature = "dynamic-plugin-export")]
 pub use native::shinki_emu_query;
 pub use vm::{Address, NativeCall, Step, Vm, Word};

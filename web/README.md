@@ -1,0 +1,13 @@
+# Lucifen in an Emscripten Worker
+
+Use sibling checkouts named CoreKit and RoukakuEngine on the same experimental branch. Install Rust stable with wasm32-unknown-emscripten and activate Emscripten 6.0.6. Run from the producer checkout.
+
+```sh
+python web/build.py --debug
+```
+
+Pass web/web.json as a prebuilt producer to the Manager Web builder. Archive reads use synchronous slices of the selected files in the game Worker. The CPU compositor and audio mixer use the same VM steps as desktop. The browser audio adapter is pull-driven. The worker owns its directory overlay. Manager synchronizes the save area on a timer and on exit.
+
+The Windows and browser sessions both expose can_save and open_save_menu. The first returns a Boolean. The second requests the original menu and must be invoked outside a nested call. Acknowledgement is not a save receipt.
+
+Movie decoding, mobile browsers, writeback to physical folders and suspended-tab timing need additional validation. Use a copy or a read-only import when testing.

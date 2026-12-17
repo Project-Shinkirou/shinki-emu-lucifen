@@ -1,6 +1,6 @@
 # Shinki Lucifen
 
-Native `shinki.emu.lucifen` core for ShinkiEMU ABI v3. See [the core guide](Source/Cores/shinki.emu.lucifen/README.md) for game setup and use.
+Native `shinki.emu.lucifen` core for ShinkiEMU ABI v4 (experimental). See [the core guide](Source/Cores/shinki.emu.lucifen/README.md) for game setup and use.
 
 The standalone build targets are Windows x64, Linux x64, macOS ARM64 and x64, and Android ARM64 and x64. OpenHarmony ARM64 uses the embedded Manager build.
 

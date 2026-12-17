@@ -16,11 +16,11 @@ version = "0.1.0"
 encoding_rs = "0.8.42"
 kira = { version = "=0.12.5", default-features = false }
 object = { version = "0.40.0", default-features = false, features = ["read"] }
-roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
-roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
-roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
-roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
-roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "8dc46b48f6eff85486159d110170aab8c3298ded" }
+roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "46f7694bdbf4d7e09d20dd1a944fd7b0d6fa1c04" }
+roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "46f7694bdbf4d7e09d20dd1a944fd7b0d6fa1c04" }
+roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "46f7694bdbf4d7e09d20dd1a944fd7b0d6fa1c04" }
+roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "46f7694bdbf4d7e09d20dd1a944fd7b0d6fa1c04" }
+roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "46f7694bdbf4d7e09d20dd1a944fd7b0d6fa1c04" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shinki-emu-abi = { path = "../CoreKit/Source/FamilyApi/shinki-emu-abi" }
@@ -34,3 +34,20 @@ time = { version = "0.3.55", features = ["formatting"] }
 # Resolve process-tap APIs only when loopback is requested, preserving macOS 13.
 cpal = { git = "https://github.com/Project-Shinkirou/cpal", rev = "39fe63fccf3a60ccd1e752006e3fea1d28e52fe9" }
 kira = { git = "https://github.com/Project-Shinkirou/kira.git", rev = "d3b2c85160361adcd7c899bfd91c09b31cf7979c" }
+
+[patch."https://github.com/Project-Shinkirou/RoukakuEngine"]
+roukaku-asset = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-asset" }
+roukaku-byte-source = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-byte-source" }
+roukaku-core = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-core" }
+roukaku-media = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-media" }
+roukaku-media-core = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-media-core" }
+roukaku-observability = { path = "../RoukakuEngine/Engine/Source/Developer/roukaku-observability" }
+roukaku-package = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-package" }
+roukaku-platform = { path = "../RoukakuEngine/Engine/Source/Platform/roukaku-platform" }
+roukaku-platform-common = { path = "../RoukakuEngine/Engine/Source/Platform/roukaku-platform-common" }
+roukaku-plugin-abi = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-plugin-abi" }
+roukaku-property-derive = { path = "../RoukakuEngine/Engine/Source/Developer/roukaku-property-derive" }
+roukaku-target = { path = "../RoukakuEngine/Engine/Source/Platform/roukaku-target" }
+roukaku-text = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-text" }
+roukaku-ui-core = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-ui-core" }
+roukaku-worker-budget = { path = "../RoukakuEngine/Engine/Source/Runtime/roukaku-worker-budget" }

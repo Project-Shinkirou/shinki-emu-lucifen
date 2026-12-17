@@ -9,9 +9,8 @@ use shinki_emu_sdk::{
 };
 use std::{
     borrow::Cow,
-    cell::RefCell,
     ffi::c_void,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
@@ -29,16 +28,16 @@ const DEFAULT_HARDWARE_COMPOSITING: bool = true;
 const SKIP_LAUNCHER_VALIDATION: &str = "skip_launcher_validation";
 const SKIP_LEGACY_SYSTEM_UI: &str = "skip_legacy_system_ui";
 const HARDWARE_COMPOSITING: &str = "hardware_compositing";
-#[cfg(not(target_env = "ohos"))]
+#[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
 const HEADLESS_AUDIO_DEVICE: &str = "headless_audio_device";
-#[cfg(not(target_env = "ohos"))]
+#[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
 const NULL_AUDIO_DEVICE: &str = "nullaudiodevice";
-#[cfg(not(target_env = "ohos"))]
+#[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
 const AUDIO_DEVICES: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"native"),
     abi::Bytes::from_static(NULL_AUDIO_DEVICE.as_bytes()),
 ];
-#[cfg(not(target_env = "ohos"))]
+#[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
 const AUDIO_DEVICE_LABELS: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"Native audio"),
     abi::Bytes::from_static(b"Clocked null audio (test only)"),
@@ -193,7 +192,7 @@ const CONFIGURATION: &[abi::ConfigField] = &[
         step: 0.0,
         unit: abi::Bytes::EMPTY,
     },
-    #[cfg(not(target_env = "ohos"))]
+    #[cfg(not(any(target_env = "ohos", target_arch="wasm32")))]
     abi::ConfigField {
         id: abi::Bytes::from_static(HEADLESS_AUDIO_DEVICE.as_bytes()),
         label: abi::Bytes::from_static(b"Headless audio device"),
@@ -243,14 +242,11 @@ fn descriptor() -> abi::Descriptor {
 
 static API: abi::CoreApi = abi::CoreApi {
     header: abi::Header::of::<abi::CoreApi>(),
-    initialize: Some(initialize),
+    layout: abi::CORE_LAYOUT,
     describe: Some(describe),
-    probe: Some(probe),
     open: Some(open),
     input: Some(input),
-    control: Some(control),
     state: Some(state),
-    frame: Some(frame),
     cancel: Some(cancel),
     close: Some(close),
     extension: Some(extension),
@@ -417,46 +413,6 @@ unsafe extern "C" fn describe(output: *mut abi::Descriptor, error: *mut abi::Err
     })
 }
 
-thread_local! { static GAME_ID: RefCell<String> = const { RefCell::new(String::new()) }; }
-
-unsafe extern "C" fn probe(
-    path: abi::Bytes,
-    output: *mut abi::ProbeResult,
-    error: *mut abi::Error,
-) -> abi::Status {
-    boundary(error, || {
-        initialized()?;
-        if output.is_null() {
-            return Err(failure(abi::INVALID_ARGUMENT));
-        }
-        let path = Path::new(unsafe { path.text(32768) }.map_err(failure)?);
-        if Host::open(path).is_err() {
-            return Err(NativeFailure::new(
-                abi::NO_MATCH,
-                "SHINKI_EMU_LUCIFEN_NO_MATCH",
-                "No Lucifen script archive with a valid startup module",
-            ));
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
-        GAME_ID.with_borrow_mut(|id| {
-            id.clear();
-            id.push_str(name);
-            unsafe {
-                output.write(abi::ProbeResult {
-                    game_id: abi::Bytes::new(id.as_bytes()),
-                    format: FORMATS[0],
-                    confidence_permyriad: 9500,
-                    reserved: 0,
-                });
-            }
-        });
-        Ok(())
-    })
-}
-
 struct Published {
     pixels: Arc<Surface>,
     generation: u64,
@@ -500,13 +456,20 @@ enum Command {
 }
 
 struct Session {
+    callbacks: Option<abi::CallbackV1>,
     shared: Arc<Shared>,
     commands: SyncSender<Command>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    execution: std::cell::RefCell<Option<Execution>>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(execution) = self.execution.get_mut().as_mut() {
+            let _ = execution.host.save_settings();
+        }
         self.shared.cancel();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
@@ -544,12 +507,13 @@ unsafe extern "C" fn open(
             .map_err(failure)?;
         let configuration =
             unsafe { native::config_entries(descriptor(), request) }.map_err(failure)?;
+        let callbacks = unsafe { abi::CallbackV1::from_request(request) }.map_err(failure)?;
         let text = unsafe { request.async_text() }.map_err(failure)?;
         let mut encoding = None;
         let mut media = None;
         let mut skip_launcher_validation = false;
         let mut skip_legacy_system_ui = false;
-        #[cfg(not(target_env = "ohos"))]
+        #[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
         let mut null_audio = false;
         let mut hardware = DEFAULT_HARDWARE_COMPOSITING;
         for entry in configuration {
@@ -565,7 +529,7 @@ unsafe extern "C" fn open(
                     skip_legacy_system_ui = value;
                 }
                 (HARDWARE_COMPOSITING, ConfigValue::Bool(value)) => hardware = value,
-                #[cfg(not(target_env = "ohos"))]
+                #[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
                 (HEADLESS_AUDIO_DEVICE, ConfigValue::Enum(device)) => {
                     null_audio = device == NULL_AUDIO_DEVICE;
                 }
@@ -580,7 +544,7 @@ unsafe extern "C" fn open(
             shinki_emu_sdk::android_audio::require_context()?;
         }
         let audio = AudioControl::default();
-        #[cfg(not(target_env = "ohos"))]
+        #[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
         let audio = {
             let mut audio = audio;
             audio.null_device = null_audio;
@@ -589,6 +553,7 @@ unsafe extern "C" fn open(
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
         let output_request = OutputRequest {
             extent: request.render_extent,
+            #[cfg(not(target_arch = "wasm32"))]
             gpu: hardware
                 .then(|| unsafe {
                     shinki_emu_sdk::gpu_scene::GpuSceneHost::from_request(raw_request)
@@ -626,8 +591,10 @@ unsafe extern "C" fn open(
             }),
             story_actions_available: AtomicU8::new(0),
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let (ready, result) = mpsc::sync_channel(1);
         let (commands, receiver) = mpsc::sync_channel(64);
+        #[cfg(not(target_arch = "wasm32"))]
         let worker_state = shared.clone();
         let game = GameRequest {
             root,
@@ -639,42 +606,64 @@ unsafe extern "C" fn open(
             translation: text
                 .map(|sink| crate::host::Translation::new(Arc::clone(&shared.services), sink)),
         };
-        let worker = thread::Builder::new()
-            .name("lucifen".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(game, &worker_state, &ready, receiver)
-                }))
-                .unwrap_or_else(|_| Err(failure(abi::PANICKED)));
-                if let Err(cause) = result {
-                    let _ = ready.try_send(Err(cause.clone()));
-                    if let Ok(mut state) = worker_state.state.lock() {
-                        state.state = abi::SESSION_FAILED;
-                        state.error = cause.diagnostic();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (session, surface) = {
+            let worker = thread::Builder::new()
+                .name("lucifen".into())
+                .spawn(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(game, &worker_state, &ready, receiver)
+                    }))
+                    .unwrap_or_else(|_| Err(failure(abi::PANICKED)));
+                    if let Err(cause) = result {
+                        let _ = ready.try_send(Err(cause.clone()));
+                        if let Ok(mut state) = worker_state.state.lock() {
+                            state.state = abi::SESSION_FAILED;
+                            state.error = cause.diagnostic();
+                        }
+                    } else if let Ok(mut state) = worker_state.state.lock() {
+                        state.state = abi::SESSION_FINISHED;
                     }
-                } else if let Ok(mut state) = worker_state.state.lock() {
-                    state.state = abi::SESSION_FINISHED;
+                    worker_state
+                        .story_actions_available
+                        .store(0, Ordering::Release);
+                    worker_state.services.invalidate();
+                })
+                .map_err(runtime_error)?;
+            let session = Box::new(Session {
+                callbacks,
+                shared,
+                commands,
+                worker: Some(worker),
+            });
+            let surface = loop {
+                if session.shared.services.is_cancelled() {
+                    return Err(failure(abi::CANCELLED));
                 }
-                worker_state
-                    .story_actions_available
-                    .store(0, Ordering::Release);
-                worker_state.services.invalidate();
-            })
-            .map_err(runtime_error)?;
-        let session = Box::new(Session {
-            shared,
-            commands,
-            worker: Some(worker),
-        });
-        let surface = loop {
-            if session.shared.services.is_cancelled() {
-                return Err(failure(abi::CANCELLED));
-            }
-            match result.recv_timeout(Duration::from_millis(10)) {
-                Ok(info) => break info?,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(failure(abi::CORE_ERROR)),
-            }
+                match result.recv_timeout(Duration::from_millis(10)) {
+                    Ok(info) => break info?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(failure(abi::CORE_ERROR));
+                    }
+                }
+            };
+            (session, surface)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (session, surface) = {
+            let (mut execution, surface) = Execution::open(game, &shared, receiver)?;
+            execution.host.restore_window_mode();
+            (
+                Box::new(Session {
+                    callbacks,
+                    shared,
+                    commands,
+                    worker: None,
+                    execution: std::cell::RefCell::new(Some(execution)),
+                }),
+                surface,
+            )
         };
         unsafe {
             output.write(abi::OpenResult {
@@ -698,51 +687,70 @@ struct GameRequest {
     translation: Option<crate::host::Translation>,
 }
 
-fn run(
-    game: GameRequest,
-    shared: &Shared,
-    ready: &SyncSender<Result<abi::SurfaceInfo, NativeFailure>>,
+struct Execution {
+    host: Host,
     commands: Receiver<Command>,
-) -> Result<(), NativeFailure> {
-    let mut host = Host::open(&game.root).map_err(runtime_error)?;
-    host.set_text_encoding(game.encoding.as_deref().unwrap_or("cp932"))
-        .map_err(runtime_error)?;
-    host.configure_audio(shared.audio.clone());
-    host.configure_window(Arc::clone(&shared.services));
-    host.configure_translation(game.translation);
-    host.configure_media(game.media);
-    host.configure_launcher(game.skip_launcher_validation, game.skip_legacy_system_ui);
-    let (width, height) = host.display_size();
-    let raster = host.configure_output(game.output).map_err(runtime_error)?;
-    let info = surface_info(abi::Extent { width, height }, raster);
-    info.validate().map_err(failure)?;
-    shared
-        .surface
-        .set(info)
-        .map_err(|_| failure(abi::INVALID_STATE))?;
-    let _ = ready.try_send(Ok(info));
-    host.restore_window_mode();
-    let start = Instant::now();
-    let mut paused = false;
-    let frame_period = Duration::from_nanos(1_000_000_000 / 120);
-    let mut frame_deadline = start;
-    while !shared.services.is_cancelled() {
+    start: Instant,
+    paused: bool,
+}
+
+impl Execution {
+    fn open(
+        game: GameRequest,
+        shared: &Shared,
+        commands: Receiver<Command>,
+    ) -> Result<(Self, abi::SurfaceInfo), NativeFailure> {
+        let mut host = Host::open(&game.root).map_err(runtime_error)?;
+        host.set_text_encoding(game.encoding.as_deref().unwrap_or("cp932"))
+            .map_err(runtime_error)?;
+        host.configure_audio(shared.audio.clone());
+        host.configure_window(Arc::clone(&shared.services));
+        host.configure_translation(game.translation);
+        host.configure_media(game.media);
+        host.configure_launcher(game.skip_launcher_validation, game.skip_legacy_system_ui);
+        let (width, height) = host.display_size();
+        let raster = host.configure_output(game.output).map_err(runtime_error)?;
+        let info = surface_info(abi::Extent { width, height }, raster);
+        info.validate().map_err(failure)?;
+        shared
+            .surface
+            .set(info)
+            .map_err(|_| failure(abi::INVALID_STATE))?;
+        Ok((
+            Self {
+                host,
+                commands,
+                start: Instant::now(),
+                paused: false,
+            },
+            info,
+        ))
+    }
+
+    // Both the owner thread and the cooperative browser pump use this budget.
+    fn advance(&mut self, shared: &Shared) -> Result<Option<bool>, NativeFailure> {
+        let Self {
+            host,
+            commands,
+            start,
+            paused,
+        } = self;
         while let Ok(command) = commands.try_recv() {
             match command {
                 Command::Input(input) => host.receive_input(input),
                 Command::Story(action) => {
-                    if !paused {
+                    if !*paused {
                         host.open_session_action(action).map_err(runtime_error)?;
                     }
                 }
                 Command::Control(control) => {
-                    paused = control == abi::CONTROL_PAUSE;
-                    host.set_suspended(paused);
+                    *paused = control == abi::CONTROL_PAUSE;
+                    host.set_suspended(*paused);
                     shared
                         .state
                         .lock()
                         .map_err(|_| failure(abi::PANICKED))?
-                        .state = if paused {
+                        .state = if *paused {
                         abi::SESSION_PAUSED
                     } else {
                         abi::SESSION_RUNNING
@@ -751,7 +759,7 @@ fn run(
             }
         }
         let mut yielded = false;
-        if !paused {
+        if !*paused {
             for _ in 0..64 {
                 let step = host.advance(2048).map_err(runtime_error)?;
                 if let Some(surface) = host.graphics().presented() {
@@ -787,7 +795,7 @@ fn run(
                         }
                         host.drain_audio().map_err(runtime_error)?;
                         host.save_settings().map_err(runtime_error)?;
-                        return Ok(());
+                        return Ok(None);
                     }
                     Step::Calling(call) => {
                         return Err(NativeFailure::new(
@@ -807,7 +815,27 @@ fn run(
             },
             Ordering::Release,
         );
-        if paused {
+        Ok(Some(yielded))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run(
+    game: GameRequest,
+    shared: &Shared,
+    ready: &SyncSender<Result<abi::SurfaceInfo, NativeFailure>>,
+    commands: Receiver<Command>,
+) -> Result<(), NativeFailure> {
+    let (mut execution, info) = Execution::open(game, shared, commands)?;
+    let _ = ready.try_send(Ok(info));
+    execution.host.restore_window_mode();
+    let frame_period = Duration::from_nanos(1_000_000_000 / 120);
+    let mut frame_deadline = Instant::now();
+    while !shared.services.is_cancelled() {
+        let Some(yielded) = execution.advance(shared)? else {
+            return Ok(());
+        };
+        if execution.paused {
             thread::park();
             frame_deadline = Instant::now();
         } else if yielded {
@@ -820,8 +848,56 @@ fn run(
             }
         }
     }
-    host.save_settings().map_err(runtime_error)?;
+    execution.host.save_settings().map_err(runtime_error)?;
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+unsafe extern "C" fn advance(
+    handle: abi::Session,
+    _now: u64,
+    frame: *mut abi::FrameIdentity,
+    error: *mut abi::Error,
+) -> abi::Status {
+    boundary(error, || {
+        let session = unsafe { borrow_session(handle) }?;
+        if frame.is_null() {
+            return Err(failure(abi::INVALID_ARGUMENT));
+        }
+        if session.shared.services.is_cancelled() {
+            return Err(failure(abi::CANCELLED));
+        }
+        let mut run = session
+            .execution
+            .try_borrow_mut()
+            .map_err(|_| failure(abi::INVALID_STATE))?;
+        if let Some(exec) = run.as_mut() {
+            if exec.advance(&session.shared)?.is_none() {
+                *run = None;
+                session
+                    .shared
+                    .state
+                    .lock()
+                    .map_err(|_| failure(abi::PANICKED))?
+                    .state = abi::SESSION_FINISHED;
+            }
+        }
+        let generation = session
+            .shared
+            .published
+            .lock()
+            .map_err(|_| failure(abi::PANICKED))?
+            .as_ref()
+            .map_or(0, |v| v.generation);
+        unsafe {
+            frame.write(abi::FrameIdentity {
+                session_epoch: session.shared.services.session,
+                output_epoch: 1,
+                generation,
+            })
+        };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn input(
@@ -1007,6 +1083,76 @@ unsafe extern "C" fn close(session: abi::Session, error: *mut abi::Error) -> abi
     })
 }
 
+// Owner-thread entry points. The host immediately copies replies into its mailbox.
+const METHODS: &[abi::CallbackMethodV1] = &[
+    abi::CallbackMethodV1::new(b"can_save", 1, abi::CALLBACK_PURE),
+    abi::CallbackMethodV1::new(b"open_save_menu", 1, 0),
+];
+const ENDPOINT: &abi::CallbackV1 = &abi::CallbackV1 {
+    header: abi::CallbackV1::HEADER,
+    context: std::ptr::null_mut(),
+    methods: METHODS.as_ptr(),
+    count: METHODS.len(),
+    callback: Some(callback),
+};
+
+unsafe extern "C" fn callback(
+    handle: abi::Session,
+    raw: *const abi::CallbackMessageV1,
+) -> abi::Status {
+    boundary(std::ptr::null_mut(), || {
+        let session = unsafe { borrow_session(handle) }?;
+        let msg = unsafe { raw.as_ref() }.ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
+        let services = &session.shared.services;
+        unsafe {
+            msg.check(
+                services.session,
+                services.epoch.load(Ordering::Acquire),
+                METHODS,
+            )
+        }
+        .map_err(failure)?;
+        if msg.kind == abi::CALLBACK_CANCEL {
+            return Ok(());
+        }
+        if msg.kind != abi::CALLBACK_CALL {
+            return Err(failure(abi::UNSUPPORTED));
+        }
+        let host = session.callbacks.ok_or_else(|| failure(abi::UNSUPPORTED))?;
+        let reply = host
+            .callback
+            .ok_or_else(|| failure(abi::INVALID_ARGUMENT))?;
+        let (status, value) = match msg.method {
+            0 => (
+                abi::OK,
+                session
+                    .shared
+                    .story_actions_available
+                    .load(Ordering::Acquire)
+                    & StoryAction::Save.bit()
+                    != 0,
+            ),
+            1 => {
+                let status = unsafe { control(handle, MENU_SAVE, std::ptr::null_mut()) };
+                (status, status == abi::OK)
+            }
+            _ => return Err(failure(abi::UNSUPPORTED)),
+        };
+        let result = abi::CallbackMessageV1 {
+            kind: abi::CALLBACK_RETURN,
+            status,
+            payload: abi::Bytes::from_static(if value { b"true" } else { b"false" }),
+            ..*msg
+        };
+        let rc = unsafe { reply(host.context, &result) };
+        if rc == abi::OK {
+            Ok(())
+        } else {
+            Err(failure(rc))
+        }
+    })
+}
+
 unsafe extern "C" fn extension(
     name: abi::Bytes,
     version: u32,
@@ -1020,6 +1166,45 @@ unsafe extern "C" fn extension(
         Ok(name) => name,
         Err(status) => return status,
     };
+    unsafe extern "C" fn set_paused(
+        session: abi::Session,
+        paused: u32,
+        error: *mut abi::Error,
+    ) -> abi::Status {
+        let cmd = match paused {
+            0 => abi::CONTROL_RESUME,
+            1 => abi::CONTROL_PAUSE,
+            _ => return abi::INVALID_ARGUMENT,
+        };
+        unsafe { control(session, cmd, error) }
+    }
+    const PAUSE: abi::SessionPauseV1 = abi::SessionPauseV1 {
+        header: abi::SessionPauseV1::HEADER,
+        set_paused: Some(set_paused),
+    };
+    const STANDARD: abi::StandardExtensions =
+        abi::standard_extensions!(Some(initialize), None, Some(control), Some(frame));
+    if let Some(table) = STANDARD.resolve(name, version) {
+        unsafe { output.write(table) };
+        return abi::OK;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if name == abi::COOPERATIVE_PUMP_EXTENSION && version == 1 {
+        static PUMP: abi::CooperativePumpV1 = abi::CooperativePumpV1 {
+            header: abi::CooperativePumpV1::HEADER,
+            advance: Some(advance),
+        };
+        unsafe { output.write(std::ptr::from_ref(&PUMP).cast()) };
+        return abi::OK;
+    }
+    if name == abi::CALLBACK_EXTENSION && version == 1 {
+        unsafe { output.write(std::ptr::from_ref(ENDPOINT).cast()) };
+        return abi::OK;
+    }
+    if name == abi::SESSION_PAUSE_EXTENSION && version == abi::SESSION_PAUSE_VERSION {
+        unsafe { output.write(std::ptr::from_ref(&PAUSE).cast()) };
+        return abi::OK;
+    }
     #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
     if name == abi::ANDROID_CONTEXT_EXTENSION && version == abi::ANDROID_CONTEXT_VERSION {
         unsafe { output.write(std::ptr::from_ref(&ANDROID_CONTEXT).cast()) };
@@ -1138,7 +1323,7 @@ unsafe extern "C" fn transform(
     })
 }
 
-#[cfg(all(test, not(target_env = "ohos")))]
+#[cfg(all(test, not(any(target_env = "ohos", target_arch = "wasm32"))))]
 mod tests;
 
 #[cfg(test)]
@@ -1148,4 +1333,23 @@ fn hardware_compositing_defaults_to_enabled() {
         .iter()
         .find(|field| unsafe { field.id.text(64) }.unwrap() == HARDWARE_COMPOSITING);
     assert_eq!(field.unwrap().default_value.integer, 1);
+}
+
+/// # Safety
+/// The Web adapter passes the live session and a writable interleaved stereo buffer.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shinki_lucifen_pcm(
+    handle: abi::Session,
+    out: *mut f32,
+    frames: usize,
+) -> abi::Status {
+    boundary(std::ptr::null_mut(), || {
+        if frames > 65536 || out.is_null() || !out.is_aligned() {
+            return Err(failure(abi::INVALID_ARGUMENT));
+        }
+        let session = unsafe { borrow_session(handle) }?;
+        let samples = unsafe { std::slice::from_raw_parts_mut(out, frames * 2) };
+        session.shared.audio.render(samples).map_err(runtime_error)
+    })
 }

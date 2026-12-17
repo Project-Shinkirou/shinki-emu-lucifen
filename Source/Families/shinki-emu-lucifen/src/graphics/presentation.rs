@@ -10,15 +10,18 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 mod gpu;
 
 pub(crate) struct OutputRequest {
     pub(crate) extent: Extent,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) gpu: Option<Option<shinki_emu_sdk::gpu_scene::GpuSceneHost>>,
 }
 
 pub(super) struct Presentation {
     canvas: StageCanvas,
+    #[cfg(not(target_arch = "wasm32"))]
     gpu: Option<Box<gpu::Renderer>>,
     submitted: bool,
     scratch: Vec<Arc<Surface>>,
@@ -30,6 +33,7 @@ impl Presentation {
     }
 
     fn render(&mut self, base: &Draw, layers: &[Draw]) -> io::Result<Option<Arc<Surface>>> {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(render) = &mut self.gpu {
             let frame = render.render(self.canvas, std::iter::once(base).chain(layers))?;
             self.submitted = true;
@@ -194,14 +198,19 @@ impl Graphics {
         };
         let raster = Extent2D::new(extent.width, extent.height);
         let canvas = StageCanvas::new(logical, raster).map_err(io::Error::other)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let gpu = request
             .gpu
             .map(|host| gpu::Renderer::open(host, extent))
             .transpose()?
             .flatten();
+        #[cfg(not(target_arch = "wasm32"))]
         let hardware = gpu.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let hardware = false;
         self.presentation = Some(Presentation {
             canvas,
+            #[cfg(not(target_arch = "wasm32"))]
             gpu,
             submitted: false,
             scratch: Vec::new(),
@@ -223,6 +232,7 @@ impl Graphics {
             self.present_native()?;
             let presentation = self.presentation.as_mut().unwrap();
             presentation.submitted = true;
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(gpu) = &mut presentation.gpu {
                 let frame = self
                     .presented

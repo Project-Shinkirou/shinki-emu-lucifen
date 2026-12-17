@@ -4,10 +4,9 @@ use roukaku_media_core::{
     BlendMode, OwnedPixelBuffer, RectI, SceneCommand, TextureFrame, Transform2D,
 };
 use roukaku_platform::SceneFrame;
-use shinki_emu_abi::{
-    Extent, GPU_ASSET_FILTER_ALPHA_SAFE, GPU_ASSET_FILTER_OPAQUE, GPU_MAX_IMAGE_BYTES,
-    MAX_RENDER_EXTENT,
-};
+use shinki_emu_abi::Extent;
+#[cfg(test)]
+use shinki_emu_abi::{GPU_ASSET_FILTER_ALPHA_SAFE, GPU_ASSET_FILTER_OPAQUE};
 use shinki_emu_sdk::{
     SceneTextureResidency, StageCanvas,
     gpu_scene::{GpuSceneHost, SceneOutput, SceneRequirements},
@@ -173,7 +172,7 @@ fn prepare_scene<'a>(
     canvas: StageCanvas,
     draws: impl Iterator<Item = &'a Draw>,
     filtering: bool,
-    mut register: impl FnMut(&str, Extent, &OwnedPixelBuffer, Extent, u32) -> io::Result<bool>,
+    register: impl FnMut(&str, Extent, &OwnedPixelBuffer, Extent, u32) -> io::Result<bool>,
 ) -> io::Result<Vec<SceneCommand>> {
     let mut commands = vec![
         SceneCommand::PushClip {
@@ -230,69 +229,12 @@ fn prepare_scene<'a>(
         return Ok(commands);
     }
 
-    let scale = canvas.logical_to_raster_transform();
-    let mut filtered = BTreeSet::new();
-    for command in &commands {
-        let SceneCommand::UploadTexture { resource_id, frame } = command else {
-            continue;
-        };
-        if transient.contains(&(frame.rgba8.as_ref().as_ptr() as usize)) {
-            continue;
-        }
-        let source_extent = Extent {
-            width: frame.width,
-            height: frame.height,
-        };
-        let target = commands
-            .iter()
-            .filter_map(|command| {
-                let SceneCommand::Sprite {
-                    texture_id,
-                    source: Some(crop),
-                    destination,
-                    ..
-                } = command
-                else {
-                    return None;
-                };
-                if texture_id != resource_id {
-                    return None;
-                }
-                // Sprite source coordinates remain in the original texture extent.
-                let width =
-                    (f64::from(frame.width) * f64::from(destination.width) * f64::from(scale.m11)
-                        / f64::from(crop.width))
-                    .ceil() as u32;
-                let height =
-                    (f64::from(frame.height) * f64::from(destination.height) * f64::from(scale.m22)
-                        / f64::from(crop.height))
-                    .ceil() as u32;
-                let width = width.max(frame.width);
-                let height = height.max(frame.height);
-                ((width > frame.width || height > frame.height)
-                    && width <= MAX_RENDER_EXTENT
-                    && height <= MAX_RENDER_EXTENT
-                    && u64::from(width) * u64::from(height) * 4 <= GPU_MAX_IMAGE_BYTES as u64)
-                    .then_some(Extent { width, height })
-            })
-            .max_by_key(|extent| u64::from(extent.width) * u64::from(extent.height));
-        if let Some(target) = target {
-            let flags = if frame
-                .rgba8
-                .as_ref()
-                .chunks_exact(4)
-                .all(|pixel| pixel[3] == 255)
-            {
-                GPU_ASSET_FILTER_OPAQUE
-            } else {
-                GPU_ASSET_FILTER_ALPHA_SAFE
-            };
-            if register(resource_id, source_extent, &frame.rgba8, target, flags)? {
-                filtered.insert(resource_id.clone());
-            }
-        }
-    }
-    commands.retain(|command| !matches!(command, SceneCommand::UploadTexture { resource_id, .. } if filtered.contains(resource_id)));
+    shinki_emu_sdk::gpu_scene::register_scaled_assets(
+        canvas,
+        &mut commands,
+        |frame| !transient.contains(&(frame.rgba8.as_ref().as_ptr() as usize)),
+        register,
+    )?;
     Ok(commands)
 }
 

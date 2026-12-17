@@ -17,15 +17,18 @@ roukaku-media-core.workspace = true
 roukaku-core.workspace = true
 roukaku-text.workspace = true
 roukaku-byte-source.workspace = true
-roukaku-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
-shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video", "gpu-render", "image"] }
+shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video", "image"] }
 
-[target.'cfg(not(target_env = "ohos"))'.dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+roukaku-platform.workspace = true
+shinki-emu-sdk = { workspace = true, features = ["gpu-render"] }
+
+[target.'cfg(not(any(target_env = "ohos", target_arch = "wasm32")))'.dependencies]
 shinki-emu-sdk = { workspace = true, features = ["device-audio"] }
 
 [build-dependencies]

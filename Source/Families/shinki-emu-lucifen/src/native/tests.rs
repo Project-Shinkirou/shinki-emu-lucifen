@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 use std::{mem::MaybeUninit, ptr};
 
 unsafe extern "C" fn ignore_log(_: *mut c_void, _: *const abi::LogRecord) {}
@@ -98,6 +99,28 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
         abi::OK
     );
     let api = unsafe { &*api };
+    api.validate().unwrap();
+    let init = unsafe {
+        api.table::<abi::DiagnosticsSinkV1>(
+            abi::DIAGNOSTICS_EXTENSION,
+            abi::DiagnosticsSinkV1::HEADER,
+        )
+    }
+    .unwrap()
+    .unwrap()
+    .initialize
+    .unwrap();
+    let acquire =
+        unsafe { api.table::<abi::CpuFrameV1>(abi::CPU_FRAME_EXTENSION, abi::CpuFrameV1::HEADER) }
+            .unwrap()
+            .unwrap()
+            .frame
+            .unwrap();
+    assert!(
+        unsafe { api.table::<abi::ProbeV1>(abi::PROBE_EXTENSION, abi::ProbeV1::HEADER) }
+            .unwrap()
+            .is_none()
+    );
     let mut error = abi::Error::default();
     let diagnostics = abi::Diagnostics {
         header: abi::Header::of::<abi::Diagnostics>(),
@@ -105,10 +128,7 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
         emit: Some(ignore_log),
         flush: Some(flush_logs),
     };
-    assert_eq!(
-        unsafe { api.initialize.unwrap()(&diagnostics, &mut error) },
-        abi::OK
-    );
+    assert_eq!(unsafe { init(&diagnostics, &mut error) }, abi::OK);
     let root = tempfile::tempdir().unwrap();
     game(root.path());
     let path = root.path().to_str().unwrap();
@@ -122,6 +142,34 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
             text: abi::Bytes::from_static(NULL_AUDIO_DEVICE.as_bytes()),
         },
     };
+    unsafe extern "C" fn reply(
+        ctx: *mut c_void,
+        msg: *const abi::CallbackMessageV1,
+    ) -> abi::Status {
+        let msg = unsafe { &*msg };
+        if msg.kind != abi::CALLBACK_RETURN
+            || msg.id != 8
+            || msg.parent != 5
+            || msg.status != abi::OK
+        {
+            return abi::INVALID_ARGUMENT;
+        }
+        let payload = unsafe { msg.payload.text(5) }.unwrap_or_default();
+        if !matches!(payload, "true" | "false") {
+            return abi::INVALID_ARGUMENT;
+        }
+        unsafe { *ctx.cast::<bool>() = true };
+        abi::OK
+    }
+    let mut replied = false;
+    let sink = abi::CallbackV1 {
+        header: abi::CallbackV1::HEADER,
+        context: ptr::from_mut(&mut replied).cast(),
+        count: 0,
+        methods: ptr::null(),
+        callback: Some(reply),
+    };
+    let service = abi::ServiceEntry::new(abi::CALLBACK_EXTENSION, 1, &sink);
     let mut request = abi::OpenRequest {
         header: abi::Header::of::<abi::OpenRequest>(),
         game_path: abi::Bytes::new(path.as_bytes()),
@@ -155,6 +203,8 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
         },
         module_owner: ptr::null_mut(),
         render_extent: abi::Extent::default(),
+        services: &service,
+        service_count: 1,
     };
     let mut output = MaybeUninit::<abi::OpenResult>::uninit();
     #[cfg(all(target_os = "android", feature = "dynamic-plugin-export"))]
@@ -177,12 +227,41 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
         String::from_utf8_lossy(&error.message[..error.message_len as usize])
     );
     let output = unsafe { output.assume_init() };
+    let route =
+        unsafe { api.table::<abi::CallbackV1>(abi::CALLBACK_EXTENSION, abi::CallbackV1::HEADER) }
+            .unwrap()
+            .unwrap();
+    unsafe { route.validate().unwrap() };
+    let dispatch = route.callback.unwrap();
+    let mut msg = abi::CallbackMessageV1 {
+        session_epoch: request.session_epoch,
+        context_epoch: output.context_epoch,
+        id: 8,
+        parent: 5,
+        kind: abi::CALLBACK_CALL,
+        method: 0,
+        status: 0,
+        reserved: 0,
+        payload: abi::Bytes::from_static(b"null"),
+    };
+    assert_eq!(unsafe { dispatch(output.session, &msg) }, abi::OK);
+    assert!(replied);
+    replied = false;
+    msg.method = 1;
+    assert_eq!(
+        unsafe { dispatch(output.session, &msg) },
+        abi::INVALID_STATE
+    );
+    assert!(!replied);
+    msg.context_epoch += 1;
+    assert_eq!(
+        unsafe { dispatch(output.session, &msg) },
+        abi::STALE_CONTEXT
+    );
     let frame = |after| {
         let mut result = MaybeUninit::<abi::FrameSurface>::uninit();
         assert_eq!(
-            unsafe {
-                api.frame.unwrap()(output.session, after, result.as_mut_ptr(), ptr::null_mut())
-            },
+            unsafe { acquire(output.session, after, result.as_mut_ptr(), ptr::null_mut()) },
             abi::OK
         );
         let frame = unsafe { result.assume_init() };

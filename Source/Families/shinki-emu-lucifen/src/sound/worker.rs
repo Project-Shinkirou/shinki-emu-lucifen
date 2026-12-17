@@ -112,24 +112,15 @@ fn mix(
     while !control.stop.load(Ordering::Acquire) {
         let progress = output.progress()?;
         let finishing = state.finish.load(Ordering::Acquire);
-        samples.fill(0.0);
-        let can_mix = !finishing && !state.suspended.load(Ordering::Acquire);
-        let mut active = {
-            let mut channels = channels.lock().unwrap();
-            channels.present(progress.played_frames);
-            can_mix && channels.mix(&mut samples, progress.accepted_frames)
-        };
-        let movie = state.movie.lock().unwrap().clone();
-        if let Some(movie) = movie {
-            let mut movie = movie.lock().unwrap();
-            movie.present(progress.played_frames);
-            active |= can_mix && movie.mix(&mut samples, progress.accepted_frames)?;
-        }
-        if active {
+        if super::mix_output(
+            channels,
+            state.movie.lock().unwrap().clone(),
+            &mut samples,
+            progress.accepted_frames,
+            progress.played_frames,
+            !finishing && !state.suspended.load(Ordering::Acquire),
+        )? {
             tail = progress.accepted_frames + BLOCK_FRAMES as u64;
-            for sample in &mut samples {
-                *sample = sample.clamp(-1.0, 1.0);
-            }
         } else if progress.played_frames >= tail {
             if finishing {
                 break;
