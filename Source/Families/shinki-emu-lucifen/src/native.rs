@@ -65,7 +65,17 @@ const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {
 };
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+const CAPTION_OVERLAY: &str = "caption_overlay";
 const CONFIGURATION: &[abi::ConfigField] = &[
+    abi::ConfigField {
+        id:abi::Bytes::from_static(CAPTION_OVERLAY.as_bytes()),
+        label:abi::Bytes::from_static(b"External dialogue captions"),
+        group:abi::Bytes::from_static(b"Translation"),
+        description:abi::Bytes::from_static(b"Keep the original dialogue in the game. Send visible text to Manager for caption translation."),
+        default_value:abi::ConfigValue{kind:abi::VALUE_BOOL,reserved:0,integer:0,number:0.0,text:abi::Bytes::EMPTY},
+        integer_min:0,integer_max:0,number_min:0.,number_max:0.,max_bytes:0,flags:0,
+        choices:std::ptr::null(),choice_count:0,choice_labels:std::ptr::null(),step:0.,unit:abi::Bytes::EMPTY,
+    },
     abi::ConfigField {
         id: abi::Bytes::from_static(TEXT_ENCODING.as_bytes()),
         label: abi::Bytes::from_static(b"Script text encoding"),
@@ -513,11 +523,13 @@ unsafe extern "C" fn open(
         let mut media = None;
         let mut skip_launcher_validation = false;
         let mut skip_legacy_system_ui = false;
+        let mut overlay=false;
         #[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
         let mut null_audio = false;
         let mut hardware = DEFAULT_HARDWARE_COMPOSITING;
         for entry in configuration {
             match (entry.id.as_str(), entry.value) {
+                (CAPTION_OVERLAY,ConfigValue::Bool(value))=>overlay=value,
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
                 (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
                     media = Some(PathBuf::from(value));
@@ -596,14 +608,19 @@ unsafe extern "C" fn open(
         let (commands, receiver) = mpsc::sync_channel(64);
         #[cfg(not(target_arch = "wasm32"))]
         let worker_state = shared.clone();
+        let captions=if overlay {
+            unsafe{request.service::<abi::CaptionV1>(abi::CAPTION_SERVICE,2)}.map_err(failure)?
+                .map(|raw|crate::host::Captions::new(Arc::clone(&shared.services),unsafe{*raw}))
+        }else{None};
         let game = GameRequest {
+            captions,
             root,
             encoding,
             media,
             skip_launcher_validation,
             skip_legacy_system_ui,
             output: output_request,
-            translation: text
+            translation: text.filter(|_|!overlay)
                 .map(|sink| crate::host::Translation::new(Arc::clone(&shared.services), sink)),
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -678,6 +695,7 @@ unsafe extern "C" fn open(
 }
 
 struct GameRequest {
+    captions: Option<crate::host::Captions>,
     root: PathBuf,
     encoding: Option<String>,
     media: Option<PathBuf>,
@@ -706,6 +724,7 @@ impl Execution {
         host.configure_audio(shared.audio.clone());
         host.configure_window(Arc::clone(&shared.services));
         host.configure_translation(game.translation);
+        host.captions=game.captions;
         host.configure_media(game.media);
         host.configure_launcher(game.skip_launcher_validation, game.skip_legacy_system_ui);
         let (width, height) = host.display_size();

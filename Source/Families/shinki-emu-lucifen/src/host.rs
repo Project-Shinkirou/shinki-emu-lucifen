@@ -23,6 +23,8 @@ mod tob;
 mod translation;
 
 pub(crate) use legacy_controls::StoryAction;
+mod captions;
+pub(crate) use captions::Captions;
 pub(crate) use translation::Translation;
 
 pub struct Host {
@@ -75,6 +77,7 @@ pub struct Host {
     dialogue_enabled: bool,
     dialogue: crate::dialogue::Dialogue,
     translation: Option<Translation>,
+    pub(crate) captions: Option<Captions>,
     fonts: BTreeMap<i32, Font>,
     font: Option<i32>,
     selection_colors: [u32; 3],
@@ -182,6 +185,7 @@ impl Host {
             dialogue_enabled: true,
             dialogue: crate::dialogue::Dialogue::default(),
             translation: None,
+            captions: None,
             fonts: BTreeMap::new(),
             font: None,
             selection_colors: [0, 0xffff_ffff, 0x804c_7790],
@@ -388,6 +392,9 @@ impl Host {
             self.menu
                 .tick_messages(self.timers.now(), confirm, skip, skip_read_only)
         {
+            if let Some(captions)=&mut self.captions{
+                captions.visible(handle, &text, self.menu.message_state(handle));
+            }
             self.draw_scroll_text(handle, &text, true, None)?;
         }
         self.graphics.set_move_cursor(
@@ -3228,6 +3235,9 @@ impl Host {
                     2
                 } else {
                     if let Some(text) = self.menu.control_message(handle, mode, self.timers.now()) {
+                        if let Some(captions)=&mut self.captions{
+                            captions.visible(handle,&text,self.menu.message_state(handle));
+                        }
                         self.draw_scroll_text(handle, &text, true, None)?;
                     }
                     0
@@ -3995,6 +4005,10 @@ impl Host {
         }
         self.menu.set_message_automatic(handle, advance_read);
         self.menu.set_message_reveal(handle, reveal);
+        if let Some(captions)=&mut self.captions{
+            captions.begin(handle,&speaker,packet.address.is_none());
+            captions.visible(handle,&text,self.menu.message_state(handle));
+        }
         if let Some((companion, alignment)) = companion {
             self.draw_scroll_text(companion, &speaker, true, Some(alignment))?;
             self.graphics.show_texture(companion, !speaker.is_empty());
@@ -5431,6 +5445,7 @@ impl Host {
     fn restore_slot_state(&mut self, state: &[u8]) -> io::Result<()> {
         let (history, checkpoint) = self.game.vm_mut().decode_slot(state)?;
         self.dialogue.clear_message();
+        if let Some(captions)=&mut self.captions{captions.clear();}
         self.menu.bind_text_list_annotations(None);
         self.slot_history = history;
         self.slot_checkpoint = checkpoint;

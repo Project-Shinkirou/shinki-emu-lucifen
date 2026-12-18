@@ -48,5 +48,5 @@ export function open(module, query, host) {
     }
   }
   m.audioRate = host.sampleRate || 48000
-  return module.openSession(host, {flush: sync, periodic: true})
+  return module.openSession(host, {flush: sync, periodic: true, boolSettings: ["caption_overlay"]})
 }

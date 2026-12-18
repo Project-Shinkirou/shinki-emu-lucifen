@@ -10,6 +10,7 @@
     "LICENSE-APACHE",
     "LICENSE-MIT"
   ],
+  "settings": [{"id":"caption_overlay","label":"External dialogue captions","type":"bool","default":false}],
   "userFiles": [
     ".shinki/lucifen/",
     "SAVEDATA/",
