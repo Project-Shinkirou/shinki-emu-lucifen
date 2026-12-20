@@ -21,9 +21,24 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page()
-        page.route("https://**", lambda route: route.abort())
+        page.route("**/*", lambda route: (
+            route.continue_() if urlparse(route.request.url).netloc == url.netloc else route.abort()
+        ))
+
+        def confirm_local(dialog):
+            if (
+                dialog.type == "confirm"
+                and "shinki.emu.lucifen" in dialog.message
+                and url.netloc in dialog.message
+            ):
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        page.on("dialog", confirm_local)
         page.goto(args.url)
         page.wait_for_function("typeof window.shinki === 'function'")
+        page.wait_for_selector("#splash", state="detached")
         events = page.evaluate(probe, encoded)
         print(json.dumps({"chrome": browser.version, "events": events}))
         browser.close()

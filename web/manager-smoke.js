@@ -1,11 +1,14 @@
 async encoded => {
-  const {local, latest, install} = await import('./catalog.js')
-  const source = {id: local, url: local}
-  const entry = (await latest(source)).find(e => e.plugin_id === 'shinki.emu.lucifen')
-  const core = await install(source, entry)
+  const {local} = await import('./catalog.js')
+  const {state} = await import('./storage.js')
+  const plugin = 'shinki.emu.lucifen'
+  await window.shinki('refresh')
+  await window.shinki('install', JSON.stringify([plugin, local]))
+  const core = new Map(await state('cores-v4-layout1')).get(plugin)
+  if (!core || core.source !== local) throw Error('Local ZIP installation failed')
   const bytes = Uint8Array.from(atob(encoded), x => x.charCodeAt(0))
   const file = new File([bytes], 'ScRiPt.LpK')
-  const results = []
+  const results = [['installed', core.entry.sha256]]
   for (let run = 0; run < 2; run++) {
     const worker = new Worker('./worker.js', {type: 'module'})
     const channel = new MessageChannel()
@@ -51,36 +54,78 @@ async encoded => {
     }
   }
   // Reuse a single instance too. The normal player creates fresh Workers.
-  const {instantiate} = await import('./core-loader.js')
-  const {module, adapter, query} = await instantiate(core)
-  const runtime = module.instance()
-  const marker = 'SAVEDATA/probe.bin'
-  const writes = new Map()
-  for (let run = 0; run < 2; run++) {
-    const session = adapter.open(module, query, {
-      canvas: new OffscreenCanvas(2, 1), settings: {}, sampleRate: 44100,
-      files: [file], paths: [file.name], saves: [],
-      readAt(id, pos, dst) {
-        dst.set(bytes.subarray(pos, pos + dst.length))
-        return dst.length
-      },
-      write(name, data) { writes.set(name, data) },
-    })
+  async function checkInstance({core, bytes, file, loader}) {
+    const {instantiate} = await import(loader)
+    const {module, adapter, query} = await instantiate(core)
+    const runtime = module.instance()
+    const slot = runtime._malloc(4)
     try {
-      if (runtime.audioOffset !== 0 || runtime.FS.analyzePath('/game/' + marker).exists)
-        throw Error('Leaked previous session state')
-      session.step(performance.now())
-      module.renderAudio(new Float32Array(256))
-      if (!run) {
-        runtime.FS.mkdirTree('/game/SAVEDATA')
-        runtime.FS.writeFile('/game/' + marker, new Uint8Array([11, 42]))
-      }
+      const pointer = () => new DataView(runtime.HEAPU8.buffer).getUint32(slot, true)
+      if (query(4, slot) !== 0 || !pointer() ||
+          new DataView(runtime.HEAPU8.buffer).getUint32(pointer() + 4, true) !== 4)
+        throw Error('ABI v4 query failed')
+      if (query(3, slot) !== 1 || pointer()) throw Error('Unexpected ABI v3 acceptance')
     } finally {
-      session.free()
+      runtime._free(slot)
     }
-    if (writes.get(marker)?.join() !== '11,42') throw Error('Overlay flush failed')
+    const sent = []
+    const send = runtime._sendKey
+    runtime._sendKey = (...args) => {
+      sent.push(args[0])
+      return send(...args)
+    }
+    const marker = 'SAVEDATA/probe.bin'
+    const writes = new Map()
+    for (let run = 0; run < 3; run++) {
+      const session = adapter.open(module, query, {
+        canvas: new OffscreenCanvas(2, 1), settings: {}, sampleRate: 44100,
+        files: [file], paths: [file.name], saves: run === 2 ? writes : [],
+        readAt(id, pos, dst) {
+          dst.set(bytes.subarray(pos, pos + dst.length))
+          return dst.length
+        },
+        write(name, data) { writes.set(name, data) },
+      })
+      try {
+        if (runtime.audioOffset !== 0 ||
+            runtime.FS.analyzePath('/game/' + marker).exists !== (run === 2))
+          throw Error('Leaked previous session state')
+        if (run === 2 && runtime.FS.readFile('/game/' + marker).join() !== '11,42')
+          throw Error('Overlay reload failed')
+        session.step(performance.now())
+        for (const kind of [2, 3, 4, 5]) session.input(kind, 1, 0, kind > 3 ? 13 : 0)
+        if (sent.splice(0).join() !== '2,3,4,5') throw Error('Missing bridge input')
+        if (typeof await session.invoke('can_save', {}) !== 'boolean')
+          throw Error('Invalid can_save reply')
+        module.renderAudio(new Float32Array(256))
+        if (!run) {
+          runtime.FS.mkdirTree('/game/SAVEDATA')
+          runtime.FS.writeFile('/game/' + marker, new Uint8Array([11, 42]))
+        }
+      } finally {
+        session.free()
+      }
+      if (writes.get(marker)?.join() !== '11,42') throw Error('Overlay flush failed')
+    }
   }
-  results.push(['instance', 'reopened', 'overlay isolated'])
+  const script = 'onmessage = e => (' + checkInstance.toString() +
+    ')(e.data).then(() => postMessage({ok:true}), error => postMessage({error:String(error)}))'
+  const url = URL.createObjectURL(new Blob([script], {type: 'text/javascript'}))
+  const check = new Worker(url, {type: 'module'})
+  try {
+    await new Promise((resolve, reject) => {
+      check.onerror = e => reject(Error(e.message))
+      check.onmessage = ({data}) => {
+        if (data.error) reject(Error(data.error))
+        if (data.ok) resolve()
+      }
+      check.postMessage({core, bytes, file, loader: new URL('./core-loader.js', location.href).href})
+    })
+  } finally {
+    check.terminate()
+    URL.revokeObjectURL(url)
+  }
+  results.push(['instance', 'v4 accepted', 'v3 rejected', 'pointer and key bridge', 'can_save boolean', 'overlay isolated and restored'])
   // Exercise the browser player as well as the raw Worker message checks.
   const {play, sessionAction} = await import('./player.js')
   const saves = new Map()
