@@ -3,6 +3,21 @@
 // only the game's writable save area is materialized in MEMFS.
 export function open(module, query, host) {
   const m = module.instance(), fs = m.FS
+  if (m.activeSession) throw Error('Session already open')
+  // Keep selected files and writable overlays scoped to one session, even
+  // when a host reuses the same Emscripten instance after a failed open.
+  fs.mkdirTree('/game')
+  fs.mount(fs.filesystems.MEMFS, {}, '/game')
+  const release = () => fs.unmount('/game')
+  try {
+    return start(module, host, m, fs, release)
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+function start(module, host, m, fs, release) {
   const path = name => {
     if (name.includes('\\') || name.split('/').some(s => !s || s === '.' || s === '..'))
       throw Error('Invalid file name')
@@ -13,7 +28,6 @@ export function open(module, query, host) {
   const saveDirs = ['.shinki/lucifen/saves', 'SAVEDATA']
   const writable = name => saveDirs.some(dir => name.startsWith(dir+'/')) ||
     /^(USER\.CFG|APP_CFG\.DAT|shinkiemu-(tob-)?slot-\d+-\d+\.sav)$/i.test(name)
-  fs.mkdir('/game')
   host.paths.forEach((name, i) => {
     if (writable(name) || name.startsWith('.shinki/')) return
     const file = host.files[i]
@@ -47,6 +61,14 @@ export function open(module, query, host) {
       }
     }
   }
+  m.audioOffset = 0
   m.audioRate = host.sampleRate || 48000
-  return module.openSession(host, {flush: sync, periodic: true, boolSettings: ["caption_overlay"]})
+  return module.openSession(host, {
+    flush() {
+      try { sync() }
+      finally { if (!m.activeSession) release() }
+    },
+    periodic: true,
+    boolSettings: ['caption_overlay'],
+  })
 }
