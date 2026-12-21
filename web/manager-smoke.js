@@ -1,9 +1,29 @@
 async encoded => {
+  // Bound each asynchronous handoff. Preserve the original error on rejection.
+  async function within(stage, action, ms = 15000) {
+    console.info('[lucifen] begin', stage)
+    let timer
+    try {
+      const result = await Promise.race([
+        action(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error(stage + ' timed out after ' + ms + 'ms')), ms)
+        }),
+      ])
+      console.info('[lucifen] complete', stage)
+      return result
+    } catch (error) {
+      console.error('[lucifen]', stage, String(error))
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const {local} = await import('./catalog.js')
   const {state} = await import('./storage.js')
   const plugin = 'shinki.emu.lucifen'
-  await window.shinki('refresh')
-  await window.shinki('install', JSON.stringify([plugin, local]))
+  await within('catalog refresh', () => window.shinki('refresh'))
+  await within('ZIP installation', () => window.shinki('install', JSON.stringify([plugin, local])), 30000)
   const core = new Map(await state('cores-v4-layout1')).get(plugin)
   if (!core || core.source !== local) throw Error('Local ZIP installation failed')
   const bytes = Uint8Array.from(atob(encoded), x => x.charCodeAt(0))
@@ -12,19 +32,21 @@ async encoded => {
   for (let run = 0; run < 2; run++) {
     const worker = new Worker('./worker.js', {type: 'module'})
     const channel = new MessageChannel()
+    let receivedPCM = false
     const canvas = new OffscreenCanvas(200, 100)
-    let timer
     try {
-      await new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(Error('Worker timeout ' + JSON.stringify(results))), 15000)
-        worker.onerror = e => reject(Error(e.message))
+      await within(`Worker ${run + 1}`, () => new Promise((resolve, reject) => {
+        worker.onerror = e => reject(Error(e.message || 'Worker script failed'))
+        worker.onmessageerror = () => reject(Error('Invalid Worker reply'))
         channel.port1.onmessage = ({data}) => {
           if (data.length !== 1024 || !data.every(Number.isFinite))
             return reject(Error('Invalid stereo PCM'))
+          receivedPCM = true
           results.push(['pcm', data.length, Math.max(...data.map(Math.abs))])
           worker.postMessage({type: 'close'})
         }
         worker.onmessage = ({data}) => {
+          console.info('[lucifen] Worker', run + 1, data.type, data.message || '')
           results.push([data.type, data.message || data.methods])
           if (data.type === 'error') reject(Error(data.message))
           if (data.type === 'started') {
@@ -39,16 +61,18 @@ async encoded => {
             worker.postMessage({type: 'pause', mask: 0})
             channel.port1.postMessage(512)
           }
-          if (data.type === 'closed') resolve()
+          if (data.type === 'closed') {
+            if (!receivedPCM) return reject(Error('Worker closed before PCM delivery'))
+            resolve()
+          }
         }
         worker.postMessage({
           ...core, type: 'start', canvas, width: 200, height: 100,
           display: {period: 0, passes: []}, files: [file], paths: [file.name],
           saves: [], audioPort: channel.port2, sampleRate: 48000,
         }, [canvas, channel.port2])
-      })
+      }))
     } finally {
-      clearTimeout(timer)
       worker.terminate()
       channel.port1.close()
     }
@@ -113,19 +137,31 @@ async encoded => {
   const url = URL.createObjectURL(new Blob([script], {type: 'text/javascript'}))
   const check = new Worker(url, {type: 'module'})
   try {
-    await new Promise((resolve, reject) => {
+    await within('instance reuse', () => new Promise((resolve, reject) => {
+      check.onmessageerror = () => reject(Error('Invalid instance reply'))
       check.onerror = e => reject(Error(e.message))
       check.onmessage = ({data}) => {
         if (data.error) reject(Error(data.error))
         if (data.ok) resolve()
       }
       check.postMessage({core, bytes, file, loader: new URL('./core-loader.js', location.href).href})
-    })
+    }))
   } finally {
     check.terminate()
     URL.revokeObjectURL(url)
   }
   results.push(['instance', 'v4 accepted', 'v3 rejected', 'pointer and key bridge', 'can_save boolean', 'overlay isolated and restored'])
+  // A stalled DevTools worklet target can prevent even the first HTTP
+  // request. Check the real audio module in an independent context before
+  // entering the player, without changing its audio implementation.
+  const audio = new AudioContext()
+  try {
+    await within('AudioWorklet.addModule(audio-worklet.js)',
+      () => audio.audioWorklet.addModule('audio-worklet.js'), 8000)
+  } finally {
+    // A hung worklet may also block close. Do not mask the original failure.
+    audio.close().catch(error => console.warn('[lucifen] audio close', String(error)))
+  }
   // Exercise the browser player as well as the raw Worker message checks.
   const {play, sessionAction} = await import('./player.js')
   const saves = new Map()
@@ -135,7 +171,8 @@ async encoded => {
   }}
   for (let run = 0; run < 2; run++) {
     const events = []
-    await play(core, [{file, path: file.name}], storage, null, {silent: false}, event => {
+    await within(`player ${run + 1}`, () => play(core, [{file, path: file.name}], storage, null, {silent: false}, event => {
+      console.info('[lucifen] player', run + 1, event)
       events.push(event)
       if (event === 'started') {
         const canvas = document.getElementById('screen')
@@ -143,7 +180,7 @@ async encoded => {
           canvas.dispatchEvent(new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}))
         setTimeout(() => sessionAction('leave'), 250)
       }
-    })
+    }))
     if (events.join() !== 'started,closed') throw Error('Player lifecycle ' + events)
     results.push(['player', ...events])
   }

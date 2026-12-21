@@ -53,7 +53,7 @@ jobs:
     if: >-
       !(github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'ci/lucifen-web') &&
+        github.head_ref == 'ci/lucifen-web-audio-check') &&
       !cancelled() && (needs.release-inputs.result == 'success' ||
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
     name: ${{ matrix.target }}
