@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   browser:
-    if: github.head_ref == 'ci/lucifen-web' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'ci/lucifen-web-audio-check' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -63,8 +63,10 @@ jobs:
           export EM_CACHE="$RUNNER_TEMP/lucifen-emcache"
           python3 lucifen/web/build.py
           python3 -m venv "$RUNNER_TEMP/browser"
-          "$RUNNER_TEMP/browser/bin/pip" install playwright==1.55.0
-          "$RUNNER_TEMP/browser/bin/python" -B lucifen/web/verify-manager.py Manager Manager/.work/player/web | tee evidence/chrome.log
+          # Chrome worklets can stall before the first request with Playwright 1.55.
+          "$RUNNER_TEMP/browser/bin/pip" install --index-url https://pypi.org/simple --only-binary=:all: \
+            'https://files.pythonhosted.org/packages/27/9c/103a5037789062bdab27c7dca53f3ca6b075b572ab2cd96eec825b3aec4e/playwright-1.63.0-py3-none-manylinux1_x86_64.whl#sha256=ad21bc07516b187965a7521c5cf0df0bd657b17482eaad74335272d35a2b07de'
+          "$RUNNER_TEMP/browser/bin/python" -B lucifen/web/verify-manager.py Manager Manager/.work/player/web 2>&1 | tee evidence/chrome.log
           cp Manager/.work/player/web/v2/{core.json,shinki.emu.lucifen-web.zip} evidence/
           cd evidence
           sha256sum core.json shinki.emu.lucifen-web.zip | tee SHA256SUMS
@@ -73,4 +75,15 @@ jobs:
           name: lucifen-web-${{ env.HEAD_SHA }}
           path: evidence/
           if-no-files-found: error
+          retention-days: 7
+      - name: Keep failure diagnostics without packaging the core
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lucifen-web-diagnostics-${{ env.HEAD_SHA }}
+          path: |
+            evidence/revisions.txt
+            evidence/resolve.json
+            evidence/chrome.log
+          if-no-files-found: warn
           retention-days: 7

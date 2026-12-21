@@ -2,6 +2,8 @@
 import argparse
 import base64
 import json
+import sys
+from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -21,9 +23,34 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page()
-        page.route("**/*", lambda route: (
-            route.continue_() if urlparse(route.request.url).netloc == url.netloc else route.abort()
+        def log(*fields):
+            print(*fields, file=sys.stderr, flush=True)
+
+        log("Chrome", browser.version, "Playwright", version("playwright"))
+
+        def observe_worker(worker):
+            log("worker opened", worker.url)
+            worker.on("close", lambda _: log("worker closed", worker.url))
+
+        page.on("worker", observe_worker)
+        page.on("pageerror", lambda e: log("page error", e))
+        page.on("crash", lambda _: log("renderer crashed"))
+        page.on("console", lambda msg: log("console", msg.type, msg.text[:500]))
+        page.on("request", lambda req: log("request", req.method, req.url[:200]))
+        page.on("response", lambda res: log(
+            "response", res.status, res.url[:200], res.headers.get("content-length", "-")
         ))
+        page.on("requestfailed", lambda req: log("request failed", req.url[:200], req.failure))
+
+        def loopback_only(route):
+            request = urlparse(route.request.url)
+            if (request.scheme, request.netloc) == (url.scheme, url.netloc):
+                route.continue_()
+            else:
+                log("blocked external request by design", request.netloc)
+                route.abort()
+
+        page.route("**/*", loopback_only)
 
         def confirm_local(dialog):
             if (
