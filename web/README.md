@@ -1,6 +1,11 @@
 # Lucifen in an Emscripten Worker
 
-Use sibling checkouts named CoreKit and RoukakuEngine on the same experimental branch. Install Rust stable with wasm32-unknown-emscripten and activate Emscripten 6.0.6. Run from the producer checkout.
+Check out Project-Shinkirou/ShinkiEMU-CoreKit at
+`332a2e9ebc301efdc3a667819fbf932cdf5b5083` in the sibling directory `CoreKit`.
+Cargo fetches RoukakuEngine at `7acb79146ca0bfb382a76563007caee5481ec491`.
+The lockfile records the old CoreKit dependency IDs as replacement keys.
+Run `python web/check-resolve.py 7acb79146ca0bfb382a76563007caee5481ec491`
+to verify the actual Web dependency graph. Install Rust stable with wasm32-unknown-emscripten and activate Emscripten 6.0.6. Run from the producer checkout.
 
 ```sh
 python web/build.py --debug
@@ -20,7 +25,7 @@ in Source/Families/shinki-emu-lucifen/src/native/tests.rs. Use Chrome and the
 Python Playwright package.
 
 ```sh
-python web/manager-smoke.py http://127.0.0.1:8092/ /path/to/synthetic/ScRiPt.LpK
+python web/manager-smoke.py http://127.0.0.1:8092/ web/fixtures/ScRiPt.LpK
 ```
 
 The test uses Manager's catalog installer, Worker and player. It checks the

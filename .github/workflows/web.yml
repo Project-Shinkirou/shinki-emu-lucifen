@@ -1,0 +1,76 @@
+name: Lucifen Web
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.head_ref == 'ci/lucifen-web' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      COREKIT_SHA: 332a2e9ebc301efdc3a667819fbf932cdf5b5083
+      ROUKAKU_SHA: 7acb79146ca0bfb382a76563007caee5481ec491
+      MANAGER_SHA: 872f9ac9f77839317c1a441b2d3201cb100a4b82
+      CARGO_HOME: ${{ github.workspace }}/cargo-home
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: lucifen
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU-CoreKit
+          ref: ${{ env.COREKIT_SHA }}
+          path: CoreKit
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Project-Shinkirou/ShinkiEMU
+          ref: ${{ env.MANAGER_SHA }}
+          path: Manager
+          lfs: true
+          persist-credentials: false
+      - name: Record exact checkouts and resolve the Web graph
+        shell: bash
+        run: |
+          mkdir -p evidence
+          {
+            echo "PR head $HEAD_SHA"
+            echo "Event SHA $GITHUB_SHA"
+            echo "Checkout $(git -C lucifen rev-parse HEAD)"
+            echo "CoreKit $(git -C CoreKit rev-parse HEAD)"
+            echo "Manager $(git -C Manager rev-parse HEAD)"
+          } | tee evidence/revisions.txt
+          test "$(git -C lucifen rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git -C CoreKit rev-parse HEAD)" = "$COREKIT_SHA"
+          test "$(git -C Manager rev-parse HEAD)" = "$MANAGER_SHA"
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add wasm32-unknown-emscripten --toolchain stable
+          python3 lucifen/web/check-resolve.py "$ROUKAKU_SHA" | tee evidence/resolve.json
+      - name: Build standalone Manager with its pinned Emscripten SDK
+        working-directory: Manager
+        run: bash .github/scripts/build-web.sh
+      - name: Build Lucifen and exercise Manager installation
+        shell: bash
+        run: |
+          source Manager/.work/emsdk/emsdk_env.sh
+          export EM_CACHE="$RUNNER_TEMP/lucifen-emcache"
+          python3 lucifen/web/build.py
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install playwright==1.55.0
+          "$RUNNER_TEMP/browser/bin/python" -B lucifen/web/verify-manager.py Manager Manager/.work/player/web | tee evidence/chrome.log
+          cp Manager/.work/player/web/v2/{core.json,shinki.emu.lucifen-web.zip} evidence/
+          cd evidence
+          sha256sum core.json shinki.emu.lucifen-web.zip | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lucifen-web-${{ env.HEAD_SHA }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
