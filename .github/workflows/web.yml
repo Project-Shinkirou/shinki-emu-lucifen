@@ -1,5 +1,10 @@
 name: Lucifen Web
 on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
@@ -7,17 +12,30 @@ permissions:
   contents: read
 jobs:
   browser:
-    if: github.head_ref == 'ci/lucifen-web-audio-check' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.head_ref == 'ci/lucifen-catalog-v3' &&
+        github.event.pull_request.base.sha == '6cd2ff43f38c273cd411298994ffc04fcf4bf54c' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      COREKIT_SHA: 332a2e9ebc301efdc3a667819fbf932cdf5b5083
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      COREKIT_SHA: ca6117985e6e0e673e00e8f2fff3c017cdf68318
       ROUKAKU_SHA: 7acb79146ca0bfb382a76563007caee5481ec491
-      MANAGER_SHA: 872f9ac9f77839317c1a441b2d3201cb100a4b82
+      MANAGER_SHA: eff9dc90c6ac15b7dc979966c3fb2e031a5937cb
       CARGO_HOME: ${{ github.workspace }}/cargo-home
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
+      - name: Require the reviewed four-file Web integration diff
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" |
+            jq -e '[.files[].filename] | sort == [".github/workflows/ci.yml", ".github/workflows/web.yml", ".shinki/web-target.json", "web/web.json"]'
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.HEAD_SHA }}
@@ -71,11 +89,28 @@ jobs:
           cd evidence
           sha256sum core.json shinki.emu.lucifen-web.zip | tee SHA256SUMS
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
         with:
           name: lucifen-web-${{ env.HEAD_SHA }}
           path: evidence/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Verify and stage the tagged standalone artifact
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          WEB_TARGET: ${{ inputs.target }}
+        run: |
+          python3 -B CoreKit/tools/core-ci/stage_web.py \
+            --source lucifen --repo "https://github.com/$GITHUB_REPOSITORY" --commit "$(git -C lucifen rev-parse HEAD)" \
+            --target "$WEB_TARGET" --plugin shinki.emu.lucifen --version "$GITHUB_REF_NAME" \
+            --bundle evidence/shinki.emu.lucifen-web.zip --output staged-web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: standalone-shinki.emu.lucifen-${{ inputs.target }}
+          path: staged-web/
+          if-no-files-found: error
       - name: Keep failure diagnostics without packaging the core
         if: failure()
         uses: actions/upload-artifact@v7

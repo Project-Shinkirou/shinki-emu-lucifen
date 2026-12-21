@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      targets: ${{ steps.tag.outputs.targets }}
+      web: ${{ steps.tag.outputs.web }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +48,10 @@ jobs:
             echo "::error::The tagged commit must be reachable from main."
             exit 1
           fi
+          set -euo pipefail
+          web=$(git show "$GITHUB_SHA:.shinki/web-target.json" | jq -er '.target | select(. == "wasm32-unknown-emscripten")')
+          plan=$(jq -c --arg web "$web" '. + [$web]' <<< '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]')
+          printf 'targets=%s\nweb=%s\n' "$plan" "$web" >> "$GITHUB_OUTPUT"
           printf 'version=%s\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
   native:
@@ -53,7 +59,8 @@ jobs:
     if: >-
       !(github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'ci/lucifen-web-audio-check') &&
+        github.head_ref == 'ci/lucifen-catalog-v3' &&
+        github.event.pull_request.base.sha == '6cd2ff43f38c273cd411298994ffc04fcf4bf54c') &&
       !cancelled() && (needs.release-inputs.result == 'success' ||
         (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
     name: ${{ matrix.target }}
@@ -373,15 +380,22 @@ jobs:
     with:
       version: ${{ needs.release-inputs.outputs.version }}
 
+  web:
+    needs: release-inputs
+    if: needs.release-inputs.outputs.version != ''
+    uses: ./.github/workflows/web.yml
+    with:
+      target: ${{ needs.release-inputs.outputs.web }}
+
   publish:
-    needs: [release-inputs, native, ios, ohos]
+    needs: [release-inputs, native, ios, ohos, web]
     if: github.repository_owner == 'Project-Shinkirou' && needs.release-inputs.outputs.version != ''
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@86b061971e5cd4e6a249e9d159ab939128d3d086
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@ca6117985e6e0e673e00e8f2fff3c017cdf68318
     with:
-      corekit-rev: 86b061971e5cd4e6a249e9d159ab939128d3d086
+      corekit-rev: ca6117985e6e0e673e00e8f2fff3c017cdf68318
       plugin-id: shinki.emu.lucifen
-      targets: '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]'
+      targets: ${{ needs.release-inputs.outputs.targets }}
       artifact-pattern: standalone-shinki.emu.lucifen-*
