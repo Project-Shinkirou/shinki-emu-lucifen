@@ -23,7 +23,7 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       COREKIT_SHA: e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922
       ROUKAKU_SHA: 7acb79146ca0bfb382a76563007caee5481ec491
-      MANAGER_SHA: 157adcb975ad283cdad9dca50ca9ae4175cc5390
+      MANAGER_SHA: 2165fa5975829b46eb9aa25b76af163bd19d0e9e
       CARGO_HOME: ${{ github.workspace }}/cargo-home
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
