@@ -88,6 +88,15 @@ jobs:
           cp Manager/.work/player/web/v2/{core.json,shinki.emu.lucifen-web.zip} evidence/
           cd evidence
           sha256sum core.json shinki.emu.lucifen-web.zip | tee SHA256SUMS
+      - name: Verify a preview receipt from the exact browser-tested ZIP
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          target=$(jq -er '.target | select(. == "wasm32-unknown-emscripten")' lucifen/.shinki/web-target.json)
+          python3 -B CoreKit/tools/core-ci/stage_web.py \
+            --source lucifen --repo "https://github.com/$GITHUB_REPOSITORY" --commit "$HEAD_SHA" \
+            --target "$target" --plugin shinki.emu.lucifen --version "0.0.0-preview.${HEAD_SHA:0:12}" \
+            --bundle evidence/shinki.emu.lucifen-web.zip --output evidence/preview
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'pull_request'
         with:
