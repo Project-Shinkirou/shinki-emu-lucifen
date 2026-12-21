@@ -15,6 +15,13 @@ out.mkdir(exist_ok=True)
 debug = "--debug" in sys.argv
 profile = "debug" if debug else "release"
 arch = "wasm32-unknown-emscripten"
+# Recent Windows SDKs provide executable launchers. cc-rs still falls
+# back to emcc.bat and emar.bat unless given target-specific tools.
+if os.name == "nt":
+    for variable, tool in (("CC", "emcc"), ("CXX", "em++"), ("AR", "emar"), ("RANLIB", "emranlib")):
+        launcher = shutil.which(tool + ".exe")
+        if launcher and variable + "_" + arch not in os.environ:
+            os.environ.setdefault(variable + "_" + arch.replace("-", "_"), launcher)
 if "--link-only" not in sys.argv:
     subprocess.run(["cargo", "rustc", "--locked", "--target", arch,
         "-p", "shinki-emu-core-shinki-emu-lucifen", "--lib","--crate-type","staticlib",

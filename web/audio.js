@@ -1,7 +1,7 @@
 // The mixer consumes stereo frames at the engine's 48 kHz clock.
-let offset = 0
 export function renderAudio(chunk) {
   if (!runtime?.audioRate || !runtime._sessionHandle()) return
+  let offset = runtime.audioOffset
   const stride = 48000 / runtime.audioRate
   const frames = Math.floor(offset + stride * chunk.length / 2)
   const p = runtime._malloc(frames * 8)
@@ -16,6 +16,6 @@ export function renderAudio(chunk) {
       chunk[j+1] = pcm[at+1]
       offset += stride
     }
-    offset -= frames
+    runtime.audioOffset = offset - frames
   } finally { runtime._free(p) }
 }
