@@ -24,7 +24,7 @@ async encoded => {
   const plugin = 'shinki.emu.lucifen'
   await within('catalog refresh', () => window.shinki('refresh'))
   await within('ZIP installation', () => window.shinki('install', JSON.stringify([plugin, local])), 30000)
-  const core = new Map(await state('cores-v4-layout1')).get(plugin)
+  const core = new Map(await state('cores-v4-layout2')).get(plugin)
   if (!core || core.source !== local) throw Error('Local ZIP installation failed')
   const bytes = Uint8Array.from(atob(encoded), x => x.charCodeAt(0))
   const file = new File([bytes], 'ScRiPt.LpK')
