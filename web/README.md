@@ -1,7 +1,7 @@
 # Lucifen in an Emscripten Worker
 
 Check out Project-Shinkirou/ShinkiEMU-CoreKit at
-`332a2e9ebc301efdc3a667819fbf932cdf5b5083` in the sibling directory `CoreKit`.
+`e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922` in the sibling directory `CoreKit`.
 Cargo fetches RoukakuEngine at `7acb79146ca0bfb382a76563007caee5481ec491`.
 The lockfile records the old CoreKit dependency IDs as replacement keys.
 Run `python web/check-resolve.py 7acb79146ca0bfb382a76563007caee5481ec491`

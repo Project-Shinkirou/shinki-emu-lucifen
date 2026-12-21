@@ -21,9 +21,9 @@ jobs:
     timeout-minutes: 60
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      COREKIT_SHA: ca6117985e6e0e673e00e8f2fff3c017cdf68318
+      COREKIT_SHA: e1de471b7ae6c54a6c1e7fe1b9f1f27cec92d922
       ROUKAKU_SHA: 7acb79146ca0bfb382a76563007caee5481ec491
-      MANAGER_SHA: eff9dc90c6ac15b7dc979966c3fb2e031a5937cb
+      MANAGER_SHA: 157adcb975ad283cdad9dca50ca9ae4175cc5390
       CARGO_HOME: ${{ github.workspace }}/cargo-home
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:

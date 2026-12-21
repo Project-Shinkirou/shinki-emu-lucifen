@@ -42,11 +42,7 @@ const AUDIO_DEVICE_LABELS: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"Native audio"),
     abi::Bytes::from_static(b"Clocked null audio (test only)"),
 ];
-const CAPABILITIES: u64 = abi::CAP_CPU_SURFACE
-    | abi::CAP_NATIVE_EMBEDDED_TEXT
-    | abi::CAP_RENDER_EXTENT
-    | abi::CAP_TEXT_HOOK
-    | abi::CAP_ASYNC_TEXT;
+const CAPABILITIES: abi::BehaviorQuery = abi::behaviors!(abi::CAP_CPU_SURFACE => 1, abi::CAP_NATIVE_EMBEDDED_TEXT => 1, abi::CAP_RENDER_EXTENT => 1, abi::CAP_TEXT_HOOK => 1, abi::CAP_ASYNC_TEXT => 1);
 const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {
     min: abi::Extent {
         width: 64,
@@ -239,7 +235,7 @@ fn descriptor() -> abi::Descriptor {
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
                 .as_bytes(),
         ),
-        capabilities: CAPABILITIES,
+        behavior: Some(CAPABILITIES),
         formats: FORMATS.as_ptr(),
         format_count: FORMATS.len(),
         configuration: CONFIGURATION.as_ptr(),
@@ -513,7 +509,7 @@ unsafe extern "C" fn open(
             return Err(failure(abi::INVALID_ARGUMENT));
         }
         RENDER
-            .validate_request(CAPABILITIES, request.render_extent)
+            .validate_request(true, request.render_extent)
             .map_err(failure)?;
         let configuration =
             unsafe { native::config_entries(descriptor(), request) }.map_err(failure)?;
@@ -1173,6 +1169,14 @@ unsafe extern "C" fn callback(
 }
 
 unsafe extern "C" fn extension(
+    name: abi::Bytes,
+    version: u32,
+    output: *mut *const std::ffi::c_void,
+) -> abi::Status {
+    unsafe { abi::extensions_v1(resolve_v1, name, version, output) }
+}
+
+unsafe extern "C" fn resolve_v1(
     name: abi::Bytes,
     version: u32,
     output: *mut *const c_void,
