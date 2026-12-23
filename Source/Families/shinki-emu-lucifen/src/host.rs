@@ -540,7 +540,7 @@ impl Host {
                 0
             }
             5 if self.arg(call, 0)?.integer()? == 12 => {
-                i32::from(self.root.join("SETUP.IFG").try_exists()?)
+                i32::from(crate::try_exists(&self.root.join("SETUP.IFG"))?)
             }
             5 if self.arg(call, 0)?.integer()? == 13 => i32::from(self.user_config.byte(4, 14)),
             5 => {
@@ -3579,11 +3579,17 @@ impl Host {
                 Err(error) => return Err(error),
             };
             let [width, height] = [self.system.width as i32, self.system.height as i32];
-            self.movie = Some(crate::movie::Movie::open(
+            self.movie = match crate::movie::Movie::open(
                 bytes,
                 self.system.save_root.clone(),
                 [0, 0, width, height],
-            )?);
+            ) {
+                Ok(movie) => Some(movie),
+                #[cfg(target_arch = "wasm32")]
+                Err(_) => return Ok(Some(1)),
+                #[cfg(not(target_arch = "wasm32"))]
+                Err(error) => return Err(error),
+            };
             if let Some(audio) = &self.audio {
                 audio.set_movie(self.movie.as_ref().map(|movie| Arc::clone(&movie.audio)));
             }
@@ -5247,6 +5253,16 @@ impl Host {
         Ok(0)
     }
 
+    // Root-mode saves have no wildcard grant. Keep configuration at the
+    // original paths and place only slot data under the declared overlay.
+    fn save_path(&self, name: &str) -> std::path::PathBuf {
+        #[cfg(target_arch = "wasm32")]
+        if self.system.save_root == self.root && !matches!(name, "USER.CFG" | "APP_CFG.DAT") {
+            return self.root.join(".shinki/lucifen/saves").join(name);
+        }
+        self.system.save_root.join(name)
+    }
+
     fn slot_file_name(&self, group: i32, slot: i32) -> Option<String> {
         if !(0..=99).contains(&group) || !(0..=99).contains(&slot) {
             return None;
@@ -5273,7 +5289,7 @@ impl Host {
         };
         if self.bootstrap.layout == crate::app::NativeLayout::Later {
             let portable = Self::tob_slot_file_name(group, slot);
-            if self.system.save_root.join(&portable).try_exists()? {
+            if crate::try_exists(&self.save_path(&portable))? {
                 return Ok(Some(portable));
             }
         }
@@ -5305,7 +5321,7 @@ impl Host {
         for distance in 1..=length {
             let slot = (head - first - distance).rem_euclid(length) + first;
             if let Some(name) = self.preferred_slot_name(group, slot)?
-                && self.system.save_root.join(&name).try_exists()?
+                && crate::try_exists(&self.save_path(&name))?
             {
                 return Ok(Some(name));
             }
@@ -5397,8 +5413,8 @@ impl Host {
         let Some(source) = self.existing_slot_name(group, index)? else {
             return Ok(if call.function == 46 { -1 } else { 1 });
         };
-        let source_path = self.system.save_root.join(&source);
-        let modified = match std::fs::metadata(&source_path) {
+        let source_path = self.save_path(&source);
+        let modified = match crate::worker_fs::metadata(&source_path) {
             Ok(metadata) if metadata.is_file() => metadata.modified().ok(),
             Ok(_) => return Ok(if call.function == 46 { -1 } else { 1 }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -5407,7 +5423,7 @@ impl Host {
             Err(error) => return Err(error),
         };
         if call.function == 48 {
-            return Ok(match std::fs::remove_file(source_path) {
+            return Ok(match crate::worker_fs::remove_file(source_path) {
                 Ok(()) => 0,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => 2,
                 Err(error) => return Err(error),
@@ -5454,7 +5470,8 @@ impl Host {
 
     fn describe_slot(&mut self, call: NativeCall) -> io::Result<i32> {
         use shinki_emu_lucifen_formats::SaveSlotPreview;
-        use std::{fs::File, io::Read};
+        use crate::worker_fs::File;
+        use std::io::Read;
 
         let Word::Address(destination) = self.arg(call, 0)? else {
             return Ok(1);
@@ -5464,7 +5481,7 @@ impl Host {
         else {
             return Ok(-1);
         };
-        let mut file = match File::open(self.system.save_root.join(name)) {
+        let mut file = match File::open(self.save_path(&name)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(2),
             Err(error) => return Err(error),
@@ -5500,14 +5517,15 @@ impl Host {
     fn preview_slot(&mut self, call: NativeCall) -> io::Result<i32> {
         use crate::graphics::BitmapTarget;
         use shinki_emu_lucifen_formats::{SaveSlotPreview, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
-        use std::{fs::File, io::Read};
+        use crate::worker_fs::File;
+        use std::io::Read;
 
         let group = self.arg(call, 0)?.integer()?;
         let slot = self.arg(call, 1)?.integer()?;
         let Some(name) = self.existing_slot_name(group, slot)? else {
             return Ok(-1);
         };
-        let mut file = match File::open(self.system.save_root.join(name)) {
+        let mut file = match File::open(self.save_path(&name)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(-1),
             Err(error) => return Err(error),
@@ -5714,8 +5732,8 @@ impl Host {
 
     fn read_save_file(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         use std::io::Read;
-        let path = self.system.save_root.join(name);
-        let file = match std::fs::File::open(path) {
+        let path = self.save_path(name);
+        let file = match crate::worker_fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -5772,6 +5790,15 @@ impl Host {
         self.write_save_file_with_time(name, bytes, None)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn write_save_file_with_time(&self, name: &str, bytes: &[u8], _: Option<std::time::SystemTime>) -> io::Result<()> {
+        if self.tob_restore.is_some() {
+            return Ok(());
+        }
+        crate::worker_fs::write(self.save_path(name), bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn write_save_file_with_time(
         &self,
         name: &str,

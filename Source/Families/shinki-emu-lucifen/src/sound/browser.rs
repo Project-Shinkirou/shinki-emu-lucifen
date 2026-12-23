@@ -1,6 +1,7 @@
-//! Browser audio is pulled by the player instead of a device thread.
+//! The cooperative pump produces bounded blocks for the host worklet.
 use super::Channels;
 use crate::movie::MovieAudio;
+use shinki_emu_abi as abi;
 use std::{
     io,
     sync::{
@@ -24,6 +25,54 @@ impl AudioControl {
     pub(crate) fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
     }
+    // The validated table lives on Session, never in the shared mixer.
+    pub(crate) fn pump(&self, out: &abi::AudioOutputV1) -> Result<(), abi::Status> {
+        let mut progress = abi::AudioProgressV1::default();
+        let status = unsafe { out.progress.unwrap()(out.context, &mut progress) };
+        if status != abi::OK {
+            return Err(status);
+        }
+        let mut guard = self.stream.lock().unwrap();
+        let Some(s) = guard.as_mut() else {
+            return Ok(());
+        };
+        if self.stop.load(Ordering::Acquire) || s.suspended {
+            return Ok(());
+        }
+        let played = progress.played_frames;
+        let mut accepted = progress.accepted_frames;
+        // Manager requests 2048 frames below its 4096-frame watermark.
+        // Cover one more pump interval, including sent but unplayed frames.
+        // This stays well below the SDK's 16384-frame queue capacity.
+        let queued = accepted.checked_sub(played).ok_or(abi::INVALID_STATE)?;
+        let mut todo = 7168u64.saturating_sub(queued) as usize;
+        let mut block = [0.0; 1024];
+        while todo > 0 {
+            let frames = todo.min(block.len() / 2);
+            super::mix_output(
+                &s.channels,
+                s.movie.clone(),
+                &mut block[..frames * 2],
+                accepted,
+                played,
+                true,
+            )
+            .map_err(|_| abi::CORE_ERROR)?;
+            let status = unsafe { out.write.unwrap()(out.context, block.as_ptr(), frames) };
+            if status != abi::OK {
+                return Err(status);
+            }
+            todo -= frames;
+            accepted += frames as u64;
+        }
+        let status = unsafe { out.flush.unwrap()(out.context) };
+        if status != abi::OK {
+            return Err(status);
+        }
+        Ok(())
+    }
+
+    // Pre-clock Manager only. Never run alongside an AudioOutputV1 producer.
     pub(crate) fn render(&self, samples: &mut [f32]) -> io::Result<()> {
         samples.fill(0.0);
         let mut guard = self.stream.lock().unwrap();

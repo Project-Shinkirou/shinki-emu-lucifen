@@ -1,7 +1,8 @@
+use crate::worker_fs::{self as fs, File};
 use shinki_emu_lucifen_formats::{Archive, Bootstrap, SCRIPT_ARCHIVE, Sob, member_key};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };

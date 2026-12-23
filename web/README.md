@@ -1,7 +1,7 @@
 # Lucifen in an Emscripten Worker
 
 Check out Project-Shinkirou/ShinkiEMU-CoreKit at
-`c13dadc7666331568e3305220fb072a9595c2712` in the sibling directory `CoreKit`.
+`96aa17b2126d573e15929d0a2b1add17d566d0c5` in the sibling directory `CoreKit`.
 Cargo fetches RoukakuEngine at `7acb79146ca0bfb382a76563007caee5481ec491`.
 The lockfile records the old CoreKit dependency IDs as replacement keys.
 Run `python web/check-resolve.py 7acb79146ca0bfb382a76563007caee5481ec491`
@@ -11,11 +11,13 @@ to verify the actual Web dependency graph. Install Rust stable with wasm32-unkno
 python web/build.py --debug
 ```
 
-Pass web/web.json as a prebuilt producer to the Manager Web builder. Archive reads use synchronous slices of the selected files in the game Worker. The CPU compositor and audio mixer use the same VM steps as desktop. The browser audio adapter is pull-driven. The worker owns its directory overlay. Manager synchronizes the save area on a timer and on exit.
+Pass web/web.json as a prebuilt producer to the Manager Web builder. Archive reads use synchronous slices of the selected files in the game Worker. The CPU compositor and audio mixer use the same VM steps as desktop. CoreKit openPortableSession supplies the session file tree. The engine reads ranges through Read and Seek and submits each save mutation to Manager immediately. Manager owns persistence. Root-mode slot data uses the .shinki/lucifen/saves grant. FileTreeV1 has no modification times, so reloaded slot dates use the mount time.
+
+For a 48 kHz host with audioClock 1, AudioOutputV1 limits outstanding PCM to 7168 frames. The mixer presents channels against consumed frames reported by the worklet. Manager 0.6.3 and other hosts without this clock use the legacy pull callback only. That path cannot measure actual device consumption.
 
 The Windows and browser sessions both expose can_save and open_save_menu. The first returns a Boolean. The second requests the original menu and must be invoked outside a nested call. Acknowledgement is not a save receipt.
 
-Movie decoding, mobile browsers, writeback to physical folders and suspended-tab timing need additional validation. Use a copy or a read-only import when testing.
+Web movies use the SDK MPEG program stream decoder. Coverage is limited to synthetic clips. Other containers, mobile browsers, writeback to physical folders and suspended-tab timing need additional validation. Use a copy or a read-only import when testing.
 
 ## Local Manager regression
 

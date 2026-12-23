@@ -1,5 +1,6 @@
+use crate::worker_fs as fs;
 use object::{Object, ObjectSection};
-use std::{collections::BTreeSet, fs, io, path::Path};
+use std::{collections::BTreeSet, io, path::Path};
 
 mod bootstrap;
 mod pe_version;

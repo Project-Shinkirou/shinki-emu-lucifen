@@ -1,8 +1,10 @@
-// The mixer consumes stereo frames at the engine's 48 kHz clock.
+// Manager 0.6.3 predates worklet feedback. Preserve its pull-only path.
+// A clocked session never invokes the legacy callback.
 export function renderAudio(chunk) {
-  if (!runtime?.audioRate || !runtime._sessionHandle()) return
+  if (runtime?.portable?.audio) return portableRenderAudio(chunk)
+  if (!runtime?.legacyRate || !runtime._sessionHandle()) return
   let offset = runtime.audioOffset
-  const stride = 48000 / runtime.audioRate
+  const stride = 48000 / runtime.legacyRate
   const frames = Math.floor(offset + stride * chunk.length / 2)
   const p = runtime._malloc(frames * 8)
   if (!p) throw Error('Audio allocation failed')

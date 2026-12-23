@@ -1,8 +1,8 @@
+use crate::worker_fs::File;
 use super::legacy_controls::StorySource;
 use super::{Host, Step, Word, slot_date};
 use shinki_emu_lucifen_formats::SaveSlotPreview;
 use std::{
-    fs::File,
     io::{self, Read},
 };
 
@@ -228,7 +228,7 @@ impl Host {
         let Some(name) = name else {
             return Ok(None);
         };
-        let mut file = match File::open(self.system.save_root.join(name)) {
+        let mut file = match File::open(self.save_path(&name)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),

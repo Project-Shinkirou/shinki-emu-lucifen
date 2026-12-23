@@ -468,6 +468,10 @@ struct Session {
     worker: Option<JoinHandle<()>>,
     #[cfg(target_arch = "wasm32")]
     execution: std::cell::RefCell<Option<Execution>>,
+    #[cfg(target_arch = "wasm32")]
+    output: Option<abi::AudioOutputV1>,
+    #[cfg(target_arch = "wasm32")]
+    _files: crate::worker_fs::Lease,
 }
 
 impl Drop for Session {
@@ -475,6 +479,10 @@ impl Drop for Session {
         #[cfg(target_arch = "wasm32")]
         if let Some(execution) = self.execution.get_mut().as_mut() {
             let _ = execution.host.save_settings();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(out) = self.output {
+            unsafe { out.cancel.unwrap()(out.context) };
         }
         self.shared.cancel();
         if let Some(worker) = self.worker.take() {
@@ -558,6 +566,10 @@ unsafe extern "C" fn open(
             audio.null_device = null_audio;
             audio
         };
+        #[cfg(target_arch = "wasm32")]
+        let files = unsafe { crate::worker_fs::Lease::acquire(raw_request) }.map_err(failure)?;
+        #[cfg(target_arch = "wasm32")]
+        let audio_output = unsafe { abi::AudioOutputV1::from_request(raw_request) }.map_err(failure)?;
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
         let output_request = OutputRequest {
             extent: request.render_extent,
@@ -674,6 +686,8 @@ unsafe extern "C" fn open(
                     commands,
                     worker: None,
                     execution: std::cell::RefCell::new(Some(execution)),
+                    _files: files,
+                    output: audio_output,
                 }),
                 surface,
             )
@@ -887,7 +901,11 @@ unsafe extern "C" fn advance(
             .try_borrow_mut()
             .map_err(|_| failure(abi::INVALID_STATE))?;
         if let Some(exec) = run.as_mut() {
-            if exec.advance(&session.shared)?.is_none() {
+            let finished = exec.advance(&session.shared)?.is_none();
+            if let Some(out) = &session.output {
+                session.shared.audio.pump(out).map_err(failure)?;
+            }
+            if finished {
                 *run = None;
                 session
                     .shared
@@ -961,6 +979,19 @@ unsafe extern "C" fn control(
 ) -> abi::Status {
     boundary(error, || {
         let session = unsafe { borrow_session(session) }?;
+        // The cooperative host stops pumping while paused. Queueing both
+        // controls would charge the entire pause to the next movie tick.
+        #[cfg(target_arch = "wasm32")]
+        if matches!(command, abi::CONTROL_PAUSE | abi::CONTROL_RESUME) {
+            let mut run = session.execution.try_borrow_mut()
+                .map_err(|_| failure(abi::INVALID_STATE))?;
+            let exec = run.as_mut().ok_or_else(|| failure(abi::INVALID_STATE))?;
+            exec.paused = command == abi::CONTROL_PAUSE;
+            exec.host.set_suspended(exec.paused);
+            session.shared.state.lock().map_err(|_| failure(abi::PANICKED))?.state =
+                if exec.paused { abi::SESSION_PAUSED } else { abi::SESSION_RUNNING };
+            return Ok(());
+        }
         let command = match command {
             abi::CONTROL_PAUSE | abi::CONTROL_RESUME => Command::Control(command),
             MENU_SAVE => Command::Story(StoryAction::Save),
@@ -1189,6 +1220,11 @@ unsafe extern "C" fn resolve_v1(
         Ok(name) => name,
         Err(status) => return status,
     };
+    #[cfg(target_arch = "wasm32")]
+    if name == abi::AUDIO_OUTPUT_EXTENSION && version == abi::AUDIO_OUTPUT_VERSION {
+        unsafe { output.write(std::ptr::addr_of!(abi::AUDIO_OUTPUT_MARKER).cast()) };
+        return abi::OK;
+    }
     unsafe extern "C" fn set_paused(
         session: abi::Session,
         paused: u32,
@@ -1372,6 +1408,9 @@ pub unsafe extern "C" fn shinki_lucifen_pcm(
             return Err(failure(abi::INVALID_ARGUMENT));
         }
         let session = unsafe { borrow_session(handle) }?;
+        if session.output.is_some() {
+            return Err(failure(abi::INVALID_STATE));
+        }
         let samples = unsafe { std::slice::from_raw_parts_mut(out, frames * 2) };
         session.shared.audio.render(samples).map_err(runtime_error)
     })

@@ -1,6 +1,7 @@
+use crate::worker_fs as fs;
 use super::{Host, NativeCall, Word};
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -25,7 +26,7 @@ impl Host {
                 let Some(directory) = self.find_media_member(&name)? else {
                     return Ok(1);
                 };
-                if !directory.is_dir() {
+                if !fs::metadata(&directory).is_ok_and(|m| m.is_dir()) {
                     return Ok(1);
                 }
                 self.game.assets_mut().select_media(&directory)?;
@@ -91,7 +92,7 @@ fn find_member(root: &Path, name: &[u8]) -> io::Result<Option<PathBuf>> {
     let Ok(name) = shinki_emu_lucifen_formats::member_key(&name) else {
         return Ok(None);
     };
-    let root = match root.canonicalize() {
+    let root = match fs::canonicalize(root) {
         Ok(root) => root,
         Err(error)
             if matches!(
@@ -105,7 +106,7 @@ fn find_member(root: &Path, name: &[u8]) -> io::Result<Option<PathBuf>> {
     };
     let mut path = root.clone();
     for component in name.split('/') {
-        let entries = match path.read_dir() {
+        let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error)
                 if matches!(
@@ -132,7 +133,7 @@ fn find_member(root: &Path, name: &[u8]) -> io::Result<Option<PathBuf>> {
             }
         }
         let Some(next) = found else { return Ok(None) };
-        path = next.canonicalize()?;
+        path = fs::canonicalize(next)?;
         if !path.starts_with(&root) {
             return Ok(None);
         }
