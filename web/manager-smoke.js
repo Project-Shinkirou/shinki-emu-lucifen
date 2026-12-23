@@ -129,6 +129,10 @@ async encoded => {
         if (typeof await session.invoke('can_save', {}) !== 'boolean')
           throw Error('Invalid can_save reply')
         const out = new Float32Array(256)
+        // The 2x1 fixture has already returned. Probe the service separately
+        // with a known silent block, without attributing PCM to the script.
+        if (run && runtime.portable.audio.write(new Uint8Array(1032), 8, 128))
+          throw Error('Queue rejected the service probe')
         const meta = module.renderAudio(out)
         if (run) {
           const queue = runtime.portable.audio

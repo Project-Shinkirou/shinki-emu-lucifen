@@ -985,7 +985,9 @@ unsafe extern "C" fn control(
         if matches!(command, abi::CONTROL_PAUSE | abi::CONTROL_RESUME) {
             let mut run = session.execution.try_borrow_mut()
                 .map_err(|_| failure(abi::INVALID_STATE))?;
-            let exec = run.as_mut().ok_or_else(|| failure(abi::INVALID_STATE))?;
+            // Manager can still inspect the last frame after a short script
+            // finishes. Pause/resume must leave SESSION_FINISHED intact.
+            let Some(exec) = run.as_mut() else { return Ok(()) };
             exec.paused = command == abi::CONTROL_PAUSE;
             exec.host.set_suspended(exec.paused);
             session.shared.state.lock().map_err(|_| failure(abi::PANICKED))?.state =
