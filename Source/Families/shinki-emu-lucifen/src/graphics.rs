@@ -24,13 +24,8 @@ const MOVE_CURSOR_DOTS: [[i32; 3]; 8] = [
     [-3, -3, 35],
 ];
 
-#[derive(Clone, Copy)]
-pub(crate) enum BitmapBlend {
-    Copy,
-    Alpha(u8),
-    Color,
-    ConstantOpacity(u8),
-}
+pub(crate) use roukaku_legacy_media::raster_ops::BitmapBlend;
+use roukaku_legacy_media::raster_ops::mix;
 
 #[derive(Clone)]
 pub struct Surface {
@@ -67,10 +62,7 @@ impl Surface {
         if !(1..=MAX_PIXELS).contains(&count) || count as usize * 4 != pixels.len() {
             return Err(invalid("invalid Lucifen movie frame length"));
         }
-        for [blue, _, red, alpha] in pixels.as_chunks_mut::<4>().0 {
-            std::mem::swap(blue, red);
-            *alpha = 255;
-        }
+        roukaku_legacy_media::frames::swap_red_blue(&mut pixels, Some(255));
         Ok(Self {
             width,
             height,
@@ -135,71 +127,16 @@ impl Surface {
         y: i32,
         blend: BitmapBlend,
     ) {
-        let x = i64::from(x) - src_left;
-        let y = i64::from(y) - src_top;
-        let left = (x + src_left.max(0)).max(0);
-        let top = (y + src_top.max(0)).max(0);
-        let right = (x + src_right.min(i64::from(source.width))).min(i64::from(self.width));
-        let bottom = (y + src_bottom.min(i64::from(source.height))).min(i64::from(self.height));
-        if right <= left
-            || bottom <= top
-            || matches!(
-                blend,
-                BitmapBlend::Alpha(0) | BitmapBlend::ConstantOpacity(0)
-            )
-        {
-            return;
-        }
-        let count = (right - left) as usize * 4;
-        for row in top..bottom {
-            let src = (source.width as usize * (row - y) as usize + (left - x) as usize) * 4;
-            let dst = (self.width as usize * row as usize + left as usize) * 4;
-            let source = &source.pixels[src..src + count];
-            let target = &mut self.pixels[dst..dst + count];
-            match blend {
-                BitmapBlend::Copy => target.copy_from_slice(source),
-                BitmapBlend::Alpha(opacity) => {
-                    for (source, target) in source
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(target.as_chunks_mut::<4>().0)
-                    {
-                        mix(target, *source, opacity);
-                    }
-                }
-                BitmapBlend::Color => {
-                    for (source, target) in source
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(target.as_chunks_mut::<4>().0)
-                    {
-                        let alpha = i32::from(source[3]);
-                        for (target, source) in target[..3].iter_mut().zip(source) {
-                            let from = i32::from(*target);
-                            *target = (from + (((i32::from(*source) - from) * alpha) >> 8)) as u8;
-                        }
-                    }
-                }
-                BitmapBlend::ConstantOpacity(opacity) => {
-                    // The original accelerated blit uses opacity + 1 in 8-bit
-                    // fixed point for RGB and preserves destination alpha.
-                    let weight = i32::from(opacity) + 1;
-                    for (source, target) in source
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(target.as_chunks_mut::<4>().0)
-                    {
-                        for (target, source) in target[..3].iter_mut().zip(source) {
-                            let from = i32::from(*target);
-                            *target = (from + (((i32::from(*source) - from) * weight) >> 8)) as u8;
-                        }
-                    }
-                }
-            }
-        }
+        roukaku_legacy_media::raster_ops::blit(
+            &source.pixels,
+            (source.width, source.height),
+            [src_left, src_top, src_right, src_bottom],
+            &mut self.pixels,
+            (self.width, self.height),
+            (x, y),
+            blend,
+        )
+        .expect("validated RGBA surfaces");
     }
 
     pub(crate) fn flip(&mut self, [left, top, right, bottom]: [i32; 4], horizontal: bool) {
@@ -4051,22 +3988,6 @@ fn accumulate(total: &mut [u64; 4], values: [u64; 4], add: bool) {
         } else {
             *channel -= value;
         }
-    }
-}
-
-fn mix(target: &mut [u8], source: [u8; 4], opacity: u8) {
-    let alpha = (u32::from(source[3]) * u32::from(opacity) + 127) / 255;
-    if alpha == 255 {
-        target.copy_from_slice(&source);
-    } else if alpha != 0 {
-        let destination_alpha = u32::from(target[3]) * (255 - alpha);
-        let total = alpha * 255 + destination_alpha;
-        for channel in 0..3 {
-            let mixed = u32::from(source[channel]) * alpha * 255
-                + u32::from(target[channel]) * destination_alpha;
-            target[channel] = ((mixed + total / 2) / total) as u8;
-        }
-        target[3] = ((total + 127) / 255) as u8;
     }
 }
 

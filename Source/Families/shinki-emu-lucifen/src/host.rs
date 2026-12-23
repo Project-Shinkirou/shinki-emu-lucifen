@@ -5805,20 +5805,11 @@ impl Host {
         bytes: &[u8],
         modified: Option<std::time::SystemTime>,
     ) -> io::Result<()> {
-        use std::io::Write;
         if self.tob_restore.is_some() {
             return Ok(());
         }
         std::fs::create_dir_all(&self.system.save_root)?;
-        let mut file = tempfile::NamedTempFile::new_in(&self.system.save_root)?;
-        file.write_all(bytes)?;
-        if let Some(modified) = modified {
-            file.as_file().set_modified(modified)?;
-        }
-        file.as_file().sync_all()?;
-        file.persist(self.system.save_root.join(name))
-            .map_err(|error| error.error)?;
-        Ok(())
+        shinki_emu_sdk::storage::replace_file(&self.system.save_root.join(name), bytes, modified)
     }
 
     fn mount_archive(&mut self, call: NativeCall) -> io::Result<i32> {

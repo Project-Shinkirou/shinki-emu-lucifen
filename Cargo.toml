@@ -16,11 +16,11 @@ version = "0.1.0"
 encoding_rs = "0.8.42"
 kira = { version = "=0.12.5", default-features = false }
 object = { version = "0.40.0", default-features = false, features = ["read"] }
-roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
+roukaku-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "4dcf89ad63e3fe5d851d56c9e072863fefc8def4" }
+roukaku-byte-source = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "4dcf89ad63e3fe5d851d56c9e072863fefc8def4" }
+roukaku-media-core = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "4dcf89ad63e3fe5d851d56c9e072863fefc8def4" }
+roukaku-platform = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "4dcf89ad63e3fe5d851d56c9e072863fefc8def4" }
+roukaku-text = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "4dcf89ad63e3fe5d851d56c9e072863fefc8def4" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shinki-emu-abi = { path = "../CoreKit/Source/FamilyApi/shinki-emu-abi" }
@@ -29,15 +29,3 @@ shinki-emu-lucifen-formats = { path = "Source/Families/shinki-emu-lucifen-format
 shinki-emu-sdk = { path = "../CoreKit/Source/SDK/shinki-emu-sdk", default-features = false }
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting"] }
-
-# CoreKit 332a2e9 declares older revisions of these packages. Cargo rejects
-# same-repository [patch] entries. Redirect the git packages by version until
-# CoreKit pins the same revision. check-resolve.py checks the selected graph.
-[replace]
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-core:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-byte-source:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-media:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-media-core:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-platform:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-platform-common:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }
-"https://github.com/Project-Shinkirou/RoukakuEngine#roukaku-text:0.1.0" = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "7acb79146ca0bfb382a76563007caee5481ec491" }

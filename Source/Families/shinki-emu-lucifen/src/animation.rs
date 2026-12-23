@@ -165,27 +165,6 @@ impl MovingSprite {
     }
 }
 
-fn spline(path: &[MotionPoint]) -> Vec<[f64; 2]> {
-    let mut values = vec![[0.0; 2]; path.len()];
-    let mut diagonal = vec![1.0; path.len()];
-    for i in 1..path.len() - 1 {
-        let prev = if i == 1 { 0.0 } else { 1.0 / diagonal[i - 1] };
-        diagonal[i] = 4.0 - prev;
-        for axis in 0..2 {
-            values[i][axis] = f64::from(path[i - 1].position[axis])
-                - 2.0 * f64::from(path[i].position[axis])
-                + f64::from(path[i + 1].position[axis])
-                - prev * values[i - 1][axis];
-        }
-    }
-    for i in (1..path.len() - 1).rev() {
-        for axis in 0..2 {
-            values[i][axis] = (values[i][axis] - values[i + 1][axis]) / diagonal[i];
-        }
-    }
-    values
-}
-
 #[derive(Default)]
 pub(crate) struct Animations {
     clips: BTreeMap<i32, Lag>,
@@ -413,7 +392,7 @@ impl Animations {
             },
         );
         let curve = if motion.curve {
-            spline(&motion.path)
+            roukaku_legacy_media::raster_ops::spline(&motion.path, |point| point.position)
         } else {
             Vec::new()
         };

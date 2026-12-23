@@ -1,8 +1,7 @@
-use roukaku_core::Hash256;
 use roukaku_text::{
     CosmicTextLayoutProvider, FontBindingContext, GlyphResource, LayoutConstraint, OverflowPolicy,
-    PackagedFont, TextDirection, TextLayoutConfig, TextLayoutRequest, TextLayoutResult, TextRun,
-    UnicodeRange, WrapPolicy,
+    TextDirection, TextLayoutConfig, TextLayoutRequest, TextLayoutResult, TextRun, UnicodeRange,
+    WrapPolicy,
 };
 use shinki_emu_sdk::TextScene;
 use std::{borrow::Cow, io, sync::Arc};
@@ -151,18 +150,16 @@ impl Text {
         ]
         .into_iter()
         .map(|(family, id, bytes)| {
-            Ok(PackagedFont {
-                asset_id: id.into(),
-                family: family.into(),
-                face_index: 0,
-                hash: Hash256::from_sha256(bytes),
-                license_id: "OFL-1.1".into(),
-                subset: None,
-                coverage: roukaku_text::font_unicode_coverage(bytes, 0).map_err(layout_error)?,
-                targets: vec![context.target.clone()],
-                profiles: vec![context.profile.clone()],
-                bytes: bytes.to_vec(),
-            })
+            shinki_emu_sdk::packaged_font(
+                id,
+                family,
+                0,
+                "OFL-1.1",
+                &context.target,
+                &context.profile,
+                bytes.to_vec(),
+            )
+            .map_err(layout_error)
         })
         .collect::<io::Result<Vec<_>>>()?;
         let coverage = fonts

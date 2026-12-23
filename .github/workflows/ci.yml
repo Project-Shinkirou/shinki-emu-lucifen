@@ -82,7 +82,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: '0'
-      COREKIT_REF: 96aa17b2126d573e15929d0a2b1add17d566d0c5
+      COREKIT_REF: 35f7db403eb294afccc65f199e60c99a5656f984
       TARGET: ${{ matrix.target }}
       CORE_REPO: https://github.com/${{ github.repository }}
       CORE_PLUGIN: shinki.emu.lucifen
@@ -289,7 +289,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       MODE: signed-input
-      COREKIT_REV: 96aa17b2126d573e15929d0a2b1add17d566d0c5
+      COREKIT_REV: 35f7db403eb294afccc65f199e60c99a5656f984
       CORE_REPO: https://github.com/${{ github.repository }}
       PLUGIN_ID: shinki.emu.lucifen
       PRODUCER: shinki-emu-lucifen
@@ -393,9 +393,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@96aa17b2126d573e15929d0a2b1add17d566d0c5
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@35f7db403eb294afccc65f199e60c99a5656f984
     with:
-      corekit-rev: 96aa17b2126d573e15929d0a2b1add17d566d0c5
+      corekit-rev: 35f7db403eb294afccc65f199e60c99a5656f984
       plugin-id: shinki.emu.lucifen
       targets: ${{ needs.release-inputs.outputs.targets }}
       artifact-pattern: standalone-shinki.emu.lucifen-*

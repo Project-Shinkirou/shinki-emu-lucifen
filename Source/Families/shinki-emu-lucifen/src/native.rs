@@ -527,13 +527,13 @@ unsafe extern "C" fn open(
         let mut media = None;
         let mut skip_launcher_validation = false;
         let mut skip_legacy_system_ui = false;
-        let mut overlay=false;
+        let mut overlay = false;
         #[cfg(not(any(target_env = "ohos", target_arch = "wasm32")))]
         let mut null_audio = false;
         let mut hardware = DEFAULT_HARDWARE_COMPOSITING;
         for entry in configuration {
             match (entry.id.as_str(), entry.value) {
-                (CAPTION_OVERLAY,ConfigValue::Bool(value))=>overlay=value,
+                (CAPTION_OVERLAY, ConfigValue::Bool(value)) => overlay = value,
                 (TEXT_ENCODING, ConfigValue::String(value)) => encoding = Some(value),
                 (MEDIA_ROOT, ConfigValue::String(value)) if !value.is_empty() => {
                     media = Some(PathBuf::from(value));
@@ -569,7 +569,8 @@ unsafe extern "C" fn open(
         #[cfg(target_arch = "wasm32")]
         let files = unsafe { crate::worker_fs::Lease::acquire(raw_request) }.map_err(failure)?;
         #[cfg(target_arch = "wasm32")]
-        let audio_output = unsafe { abi::AudioOutputV1::from_request(raw_request) }.map_err(failure)?;
+        let audio_output =
+            unsafe { abi::AudioOutputV1::from_request(raw_request) }.map_err(failure)?;
         let root = PathBuf::from(unsafe { request.game_path.text(32768) }.map_err(failure)?);
         let output_request = OutputRequest {
             extent: request.render_extent,
@@ -616,10 +617,15 @@ unsafe extern "C" fn open(
         let (commands, receiver) = mpsc::sync_channel(64);
         #[cfg(not(target_arch = "wasm32"))]
         let worker_state = shared.clone();
-        let captions=if overlay {
-            unsafe{request.service::<abi::CaptionV1>(abi::CAPTION_SERVICE,2)}.map_err(failure)?
-                .map(|raw|crate::host::Captions::new(Arc::clone(&shared.services),unsafe{*raw}))
-        }else{None};
+        let captions = if overlay {
+            unsafe { request.service::<abi::CaptionV1>(abi::CAPTION_SERVICE, 2) }
+                .map_err(failure)?
+                .map(|raw| {
+                    crate::host::Captions::new(Arc::clone(&shared.services), unsafe { *raw })
+                })
+        } else {
+            None
+        };
         let game = GameRequest {
             captions,
             root,
@@ -628,7 +634,8 @@ unsafe extern "C" fn open(
             skip_launcher_validation,
             skip_legacy_system_ui,
             output: output_request,
-            translation: text.filter(|_|!overlay)
+            translation: text
+                .filter(|_| !overlay)
                 .map(|sink| crate::host::Translation::new(Arc::clone(&shared.services), sink)),
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -734,7 +741,7 @@ impl Execution {
         host.configure_audio(shared.audio.clone());
         host.configure_window(Arc::clone(&shared.services));
         host.configure_translation(game.translation);
-        host.captions=game.captions;
+        host.captions = game.captions;
         host.configure_media(game.media);
         host.configure_launcher(game.skip_launcher_validation, game.skip_legacy_system_ui);
         let (width, height) = host.display_size();
@@ -983,15 +990,27 @@ unsafe extern "C" fn control(
         // controls would charge the entire pause to the next movie tick.
         #[cfg(target_arch = "wasm32")]
         if matches!(command, abi::CONTROL_PAUSE | abi::CONTROL_RESUME) {
-            let mut run = session.execution.try_borrow_mut()
+            let mut run = session
+                .execution
+                .try_borrow_mut()
                 .map_err(|_| failure(abi::INVALID_STATE))?;
             // Manager can still inspect the last frame after a short script
             // finishes. Pause/resume must leave SESSION_FINISHED intact.
-            let Some(exec) = run.as_mut() else { return Ok(()) };
+            let Some(exec) = run.as_mut() else {
+                return Ok(());
+            };
             exec.paused = command == abi::CONTROL_PAUSE;
             exec.host.set_suspended(exec.paused);
-            session.shared.state.lock().map_err(|_| failure(abi::PANICKED))?.state =
-                if exec.paused { abi::SESSION_PAUSED } else { abi::SESSION_RUNNING };
+            session
+                .shared
+                .state
+                .lock()
+                .map_err(|_| failure(abi::PANICKED))?
+                .state = if exec.paused {
+                abi::SESSION_PAUSED
+            } else {
+                abi::SESSION_RUNNING
+            };
             return Ok(());
         }
         let command = match command {
@@ -1077,34 +1096,19 @@ unsafe extern "C" fn frame(
             output_epoch: 1,
             generation: frame.map_or(0, |frame| frame.generation),
         };
-        let mut surface = abi::FrameSurface {
-            state: abi::FRAME_PENDING,
-            reserved: 0,
-            identity,
-            timestamp_ns: frame.map_or(0, |frame| frame.time_ns),
-            info,
-            cpu: abi::CpuLease {
-                pixels: abi::Bytes::EMPTY,
-                owner: std::ptr::null_mut(),
-                release: None,
-            },
-        };
-        if let Some(frame) = frame {
-            if frame.pixels.width != info.raster.width || frame.pixels.height != info.raster.height
-            {
-                return Err(failure(abi::INVALID_STATE));
-            }
-            if identity == after {
-                surface.state = abi::FRAME_UNCHANGED;
-            } else if let Some(lease) =
-                native::lease_cpu(&frame.pixels, &session.shared.leases, |pixels| {
-                    pixels.pixels()
-                })
-            {
-                surface.state = abi::FRAME_READY;
-                surface.cpu = lease;
-            }
+        if let Some(frame) = frame
+            && (frame.pixels.width != info.raster.width
+                || frame.pixels.height != info.raster.height)
+        {
+            return Err(failure(abi::INVALID_STATE));
         }
+        let surface = abi::FrameSurface::snapshot(
+            after,
+            identity,
+            info,
+            frame.map_or(0, |f| f.time_ns),
+            || native::lease_cpu(&frame?.pixels, &session.shared.leases, |p| p.pixels()),
+        );
         unsafe { output.write(surface) };
         Ok(())
     })

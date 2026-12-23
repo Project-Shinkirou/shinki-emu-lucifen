@@ -253,8 +253,11 @@ impl Movie {
 
     fn can_read(&self) -> bool {
         !self.eof
-            && self.frames.len() <= VIDEO_QUEUE - DECODE_BATCH
-            && self.video_bytes <= VIDEO_QUEUE_BYTES - DECODE_BATCH_BYTES
+            && shinki_emu_sdk::video::batch_fits(
+                (self.frames.len(), self.video_bytes),
+                (VIDEO_QUEUE, VIDEO_QUEUE_BYTES),
+                (DECODE_BATCH, DECODE_BATCH_BYTES),
+            )
             && self
                 .audio
                 .lock()
@@ -278,17 +281,10 @@ impl Movie {
 pub(crate) struct MovieAudio {
     pcm: Option<PcmQueue>,
     scratch: Vec<f32>,
-    submitted: VecDeque<MovieSpan>,
+    submitted: roukaku_legacy_media::timing::PlayedSpans,
     played_us: u64,
     playing: bool,
     volume: f32,
-}
-
-struct MovieSpan {
-    begin: u64,
-    frames: u64,
-    begin_us: u64,
-    end_us: u64,
 }
 
 impl Default for MovieAudio {
@@ -296,7 +292,7 @@ impl Default for MovieAudio {
         Self {
             pcm: None,
             scratch: Vec::new(),
-            submitted: VecDeque::new(),
+            submitted: Default::default(),
             played_us: 0,
             playing: false,
             volume: 1.0,
@@ -310,18 +306,11 @@ impl MovieAudio {
     }
 
     pub(crate) fn present(&mut self, played: u64) {
-        while let Some(span) = self.submitted.front() {
-            let frames = played.saturating_sub(span.begin);
-            if frames == 0 {
-                break;
-            }
-            if frames < span.frames {
-                self.played_us = span.begin_us + frames * 1_000_000 / u64::from(RATE);
-                break;
-            }
-            self.played_us = span.end_us;
-            self.submitted.pop_front();
-        }
+        self.submitted.advance(
+            played,
+            std::num::NonZeroU32::new(RATE).unwrap(),
+            &mut self.played_us,
+        );
     }
 
     pub(crate) fn mix(&mut self, output: &mut [f32], submitted: u64) -> io::Result<bool> {
@@ -339,12 +328,12 @@ impl MovieAudio {
         if result.advanced_frames == 0 {
             return Ok(false);
         }
-        self.submitted.push_back(MovieSpan {
-            begin: submitted,
-            frames: result.advanced_frames as u64,
+        self.submitted.record(
+            submitted,
+            result.advanced_frames as u64,
             begin_us,
-            end_us: result.position_us,
-        });
+            result.position_us,
+        );
         for (sample, movie) in output.iter_mut().zip(&self.scratch) {
             *sample += *movie * self.volume;
         }

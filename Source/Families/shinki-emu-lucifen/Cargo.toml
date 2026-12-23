@@ -9,6 +9,7 @@ license.workspace = true
 dynamic-plugin-export = []
 
 [dependencies]
+roukaku-legacy-media = { git = "https://github.com/Project-Shinkirou/RoukakuEngine", rev = "516e7924c07cf6770777b18c5eee02f944492f02" }
 shinki-emu-lucifen-formats.workspace = true
 encoding_rs.workspace = true
 object.workspace = true
@@ -22,7 +23,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
-shinki-emu-sdk = { workspace = true, features = ["runtime", "text", "audio", "video", "image"] }
+shinki-emu-sdk = { workspace = true, features = ["storage", "runtime", "text", "audio", "video", "image"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 roukaku-platform.workspace = true

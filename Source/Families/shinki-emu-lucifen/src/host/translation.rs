@@ -1,11 +1,12 @@
 use crate::dialogue::MessageReveal;
 use shinki_emu_abi as abi;
+use shinki_emu_sdk::native::async_text::{AsyncTextClient, PendingReplacement};
 use shinki_emu_sdk::{
     native::ServiceContext,
     runtime::{MAX_SYMBOL_BYTES, MAX_TEXT_BYTES},
 };
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -14,31 +15,27 @@ const MAX_BATCH_BYTES: usize = 1024 * 1024;
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Translation {
-    services: Arc<ServiceContext>,
-    sink: abi::AsyncTextServiceV1,
+    client: AsyncTextClient,
     request_id: u64,
     pending: Option<Pending>,
 }
-
-// The host callbacks are thread-safe and live until the native worker is joined.
-unsafe impl Send for Translation {}
 
 type Line = (MessageReveal, String);
 
 struct Pending {
     line: Line,
-    epoch: u64,
+    request: PendingReplacement,
     started: Instant,
     indices: Vec<Option<usize>>,
-    bytes: Vec<u8>,
-    ranges: Vec<abi::TextRange>,
 }
 
 impl Translation {
     pub(crate) fn new(services: Arc<ServiceContext>, sink: abi::AsyncTextServiceV1) -> Self {
         Self {
-            services,
-            sink,
+            // SAFETY: native open validates the table and joins this worker before close.
+            client: unsafe { AsyncTextClient::new(services, sink) }
+                .expect("validated async service")
+                .acknowledge_invalid(),
             request_id: 0,
             pending: None,
         }
@@ -71,181 +68,61 @@ impl Translation {
                 continue;
             }
             indices.push(Some(items.len()));
-            items.push(abi::TextItem {
-                id: items.len() as u64 + 1,
-                kind,
-                reserved: 0,
-                text: abi::Bytes::new(text.as_bytes()),
-            });
+            items.push((kind, text));
         }
-        let total = items.iter().map(|item| item.text.len).sum::<usize>();
-        if total == 0 || total > MAX_BATCH_BYTES || self.services.is_cancelled() {
+        let total = items.iter().map(|(_, s)| s.len()).sum::<usize>();
+        if total == 0 || total > MAX_BATCH_BYTES || self.client.services().is_cancelled() {
             return Some(line);
         }
-        let Some(request_id) = self.request_id.checked_add(1) else {
+        let Some(id) = self.request_id.checked_add(1) else {
             return Some(line);
         };
-        self.request_id = request_id;
-        let epoch = self.services.epoch.load(Ordering::Acquire);
-        let request = abi::TextRequest {
-            session_epoch: self.services.session,
-            context_epoch: epoch,
-            request_id,
-            items: items.as_ptr(),
-            item_count: items.len(),
-        };
-        let mut diagnostic = abi::Error::default();
-        if unsafe { self.sink.submit.unwrap()(self.sink.context, &request, &mut diagnostic) }
-            != abi::OK
-        {
+        self.request_id = id;
+        let Ok(request) = self.client.submit(id, &items) else {
             return Some(line);
-        }
-        let item_count = items.len();
+        };
         self.pending = Some(Pending {
             line,
-            epoch,
+            request,
             started: Instant::now(),
             indices,
-            bytes: vec![0; total.max(1024)],
-            ranges: vec![
-                abi::TextRange {
-                    id: 0,
-                    offset: 0,
-                    len: 0
-                };
-                item_count
-            ],
         });
         None
     }
-
     pub(super) fn poll(&mut self, skip: bool) -> Option<Line> {
-        let mut pending = self.pending.take()?;
-        if !skip && pending.started.elapsed() < WAIT_LIMIT && self.current(pending.epoch) {
-            let mut diagnostic = abi::Error::default();
-            let mut resized = false;
-            loop {
-                let mut result = abi::TextResult {
-                    bytes: pending.bytes.as_mut_ptr(),
-                    byte_capacity: pending.bytes.len(),
-                    byte_count: 0,
-                    items: pending.ranges.as_mut_ptr(),
-                    item_capacity: pending.ranges.len(),
-                    item_count: 0,
-                };
-                let status = unsafe {
-                    self.sink.poll.unwrap()(
-                        self.sink.context,
-                        self.services.session,
-                        pending.epoch,
-                        self.request_id,
-                        &mut result,
-                        &mut diagnostic,
-                    )
-                };
-                match status {
-                    abi::PENDING => {
-                        self.pending = Some(pending);
-                        return None;
-                    }
-                    abi::CAPACITY
-                        if !resized
-                            && result.item_count == pending.ranges.len()
-                            && result.byte_count > pending.bytes.len()
-                            && result.byte_count <= MAX_BATCH_BYTES =>
-                    {
-                        pending.bytes.resize(result.byte_count, 0);
-                        resized = true;
-                    }
-                    abi::OK => {
-                        let replacement = pending.replacements(&result);
-                        let acknowledged = unsafe {
-                            self.sink.acknowledge.unwrap()(
-                                self.sink.context,
-                                self.services.session,
-                                pending.epoch,
-                                self.request_id,
-                            )
-                        };
-                        if acknowledged != abi::OK {
-                            break;
-                        }
-                        if self.current(pending.epoch)
-                            && let Some((segments, speaker)) = replacement
-                        {
-                            pending.line.0.replace_segments(&segments);
-                            if let Some(speaker) = speaker {
-                                pending.line.1 = speaker;
-                            }
-                        }
-                        return Some(pending.line);
-                    }
-                    _ => break,
+        let mut p = self.pending.take()?;
+        if !skip && p.started.elapsed() < WAIT_LIMIT {
+            match self.client.poll(&mut p.request) {
+                Ok(None) => {
+                    self.pending = Some(p);
+                    return None;
                 }
+                Ok(Some(values)) => {
+                    let (&speaker, indices) = p.indices.split_last()?;
+                    let segments: Vec<_> = indices
+                        .iter()
+                        .map(|index| index.map(|i| values[i].clone()))
+                        .collect();
+                    p.line.0.replace_segments(&segments);
+                    if let Some(i) = speaker {
+                        p.line.1 = values[i].clone();
+                    }
+                    return Some(p.line);
+                }
+                Err(_) => {}
             }
         }
-        self.cancel(pending.epoch);
-        Some(pending.line)
-    }
-
-    fn current(&self, epoch: u64) -> bool {
-        !self.services.is_cancelled() && self.services.epoch.load(Ordering::Acquire) == epoch
-    }
-
-    fn cancel(&self, epoch: u64) {
-        unsafe {
-            self.sink.cancel.unwrap()(
-                self.sink.context,
-                self.services.session,
-                epoch,
-                self.request_id,
-            );
-        }
+        self.client.cancel(&mut p.request);
+        Some(p.line)
     }
 }
-
 impl Drop for Translation {
     fn drop(&mut self) {
-        if let Some(pending) = &self.pending {
-            self.cancel(pending.epoch);
+        if let Some(p) = &mut self.pending {
+            self.client.cancel(&mut p.request)
         }
     }
 }
-
-impl Pending {
-    fn replacements(
-        &self,
-        result: &abi::TextResult,
-    ) -> Option<(Vec<Option<String>>, Option<String>)> {
-        let (&speaker, segments) = self.indices.split_last()?;
-        let bytes = self.bytes.get(..result.byte_count)?;
-        if result.item_count != self.ranges.len() {
-            return None;
-        }
-        let read = |index: usize, kind| {
-            let range = self.ranges.get(index)?;
-            if range.id != index as u64 + 1 || range.len > item_limit(kind) {
-                return None;
-            }
-            let end = range.offset.checked_add(range.len)?;
-            let text = std::str::from_utf8(bytes.get(range.offset..end)?).ok()?;
-            (!text.contains('\0')).then_some(text)
-        };
-        let mut translated = Vec::with_capacity(segments.len());
-        for index in segments {
-            translated.push(match index {
-                Some(index) => Some(read(*index, abi::TEXT_DIALOGUE)?.to_owned()),
-                None => None,
-            });
-        }
-        let speaker = match speaker {
-            Some(index) => Some(read(index, abi::TEXT_SPEAKER)?.to_owned()),
-            None => None,
-        };
-        Some((translated, speaker))
-    }
-}
-
 fn item_limit(kind: u32) -> usize {
     if kind == abi::TEXT_SPEAKER {
         MAX_SYMBOL_BYTES
