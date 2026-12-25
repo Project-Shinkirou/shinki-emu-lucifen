@@ -8,13 +8,18 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact release-candidate SemVer (no v prefix)
+        description: Exact SemVer for this release candidate
         required: true
         type: string
-      upload_reviewed_artifact:
-        description: Upload the CI artifact in a public repository after license review
-        type: boolean
+      standalone_only:
+        description: Build only the standalone release targets
         default: false
+        type: boolean
+      upload_reviewed_artifact:
+        description: Upload CI artifacts from a public repo after license review
+        default: false
+        type: boolean
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -23,21 +28,24 @@ permissions:
   contents: read
 
 jobs:
-  release-inputs:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+  plan:
+    if: github.event_name != 'push' || github.ref_type != 'tag' || github.event.created
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.tag.outputs.version }}
-      targets: ${{ steps.tag.outputs.targets }}
       web: ${{ steps.tag.outputs.web }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      targets: ${{ steps.matrix.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
           ref: refs/heads/main
           fetch-depth: 0
           persist-credentials: false
       - name: Require the owner repository and main ancestry
         id: tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: bash
         run: |
           if [[ "$GITHUB_REPOSITORY" != Project-Shinkirou/shinki-emu-lucifen ]]; then
@@ -48,354 +56,81 @@ jobs:
             echo "::error::The tagged commit must be reachable from main."
             exit 1
           fi
-          set -euo pipefail
           web=$(git show "$GITHUB_SHA:.shinki/web-target.json" | jq -er '.target | select(. == "wasm32-unknown-emscripten")')
-          plan=$(jq -c --arg web "$web" '. + [$web]' <<< '["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin","aarch64-linux-android","x86_64-linux-android","aarch64-apple-ios","aarch64-unknown-linux-ohos"]')
-          printf 'targets=%s\nweb=%s\n' "$plan" "$web" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
           printf 'version=%s\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-
-  native:
-    needs: release-inputs
-    if: >-
-      !(github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'ci/lucifen-catalog-v3' &&
-        github.event.pull_request.base.sha == '6cd2ff43f38c273cd411298994ffc04fcf4bf54c') &&
-      !cancelled() && (needs.release-inputs.result == 'success' ||
-        (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
-    name: ${{ matrix.target }}
-    strategy:
-      max-parallel: 2
-      fail-fast: false
-      matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request' &&
-            '[{"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-24.04"}]' ||
-            '[
-              {"target": "x86_64-pc-windows-msvc", "runner": "windows-2022"},
-              {"target": "x86_64-unknown-linux-gnu", "runner": "ubuntu-24.04"},
-              {"target": "aarch64-apple-darwin", "runner": "macos-15"},
-              {"target": "x86_64-apple-darwin", "runner": "macos-15-intel"},
-              {"target": "aarch64-linux-android", "runner": "ubuntu-24.04"},
-              {"target": "x86_64-linux-android", "runner": "ubuntu-24.04"}
-            ]') }}
-    runs-on: ${{ matrix.runner }}
-    env:
-      CARGO_INCREMENTAL: '0'
-      COREKIT_REF: 35f7db403eb294afccc65f199e60c99a5656f984
-      TARGET: ${{ matrix.target }}
-      CORE_REPO: https://github.com/${{ github.repository }}
-      CORE_PLUGIN: shinki.emu.lucifen
-      CORE_PRODUCER: shinki-emu-lucifen
-      CORE_LIBRARY_PACKAGE: shinki-emu-core-shinki-emu-lucifen
-      SHINKI_EMU_PRODUCT_SOURCE_COMMIT: ${{ github.sha }}
-      SHINKI_EMU_PRODUCT_VERSION: >-
-        ${{ case(github.event_name == 'workflow_dispatch', inputs.version,
-          needs.release-inputs.outputs.version || format('0.1.0-ci.{0}', github.run_number)) }}
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Lucifen
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: Lucifen
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: Project-Shinkirou/ShinkiEMU-CoreKit
-          ref: ${{ env.COREKIT_REF }}
-          token: ${{ secrets.COREKIT_READ_TOKEN || github.token }}
-          path: CoreKit
-          persist-credentials: false
-      - name: Install the current stable Rust toolchain
-        run: rustup update stable --no-self-update
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
-        with:
-          python-version: '3.11'
-      - name: Set package paths
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "lucifen-$env:TARGET-$env:GITHUB_RUN_ATTEMPT"
-          $build = Join-Path $root 'build'
-          New-Item -ItemType Directory -Path $build | Out-Null
-          "CORE_BUILD_INPUT=$build" >> $env:GITHUB_ENV
-          "CORE_ARTIFACT=$(Join-Path $root 'artifact')" >> $env:GITHUB_ENV
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
-        with:
-          arch: x64
-      - name: Expose the selected MSVC redistributables to the closure resolver
-        if: runner.os == 'Windows'
-        run: |
-          if (-not $env:VCToolsRedistDir -or
-              -not (Test-Path -LiteralPath (Join-Path $env:VCToolsRedistDir 'x64') -PathType Container)) {
-            throw 'The x64 MSVC developer environment did not provide a redistributable directory.'
-          }
-          "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
-      - name: Install Linux desktop build dependencies
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - name: Select the CI matrix
+        id: matrix
         shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config nasm yasm patchelf autoconf automake libtool autoconf-archive libclang-dev libasound2-dev libssl-dev
-      - name: Prepare native macOS build tools
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          xcrun --sdk macosx --show-sdk-path
-          rustup target add "$TARGET"
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
-          brew install autoconf automake libtool pkgconf yasm
-          if [[ "$TARGET" == x86_64-apple-darwin ]]; then
-            brew install nasm
-          fi
-          printf 'MACOSX_DEPLOYMENT_TARGET=14.2\n' >> "$GITHUB_ENV"
-      - name: Set up Android cross-build tools
-        if: endsWith(matrix.target, '-linux-android')
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config nasm yasm autoconf automake libtool autoconf-archive libclang-dev
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          # sdkmanager may close stdin before yes exits.
-          set +o pipefail
-          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
-          set -o pipefail
-          ndk_version=30.0.16248370
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 "ndk;$ndk_version"
-          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk_version" >> "$GITHUB_ENV"
-          rustup target add "$TARGET"
-          cargo install cargo-ndk --locked --version 4.1.2
-      - name: Build the native workspace
-        if: ${{ !endsWith(matrix.target, '-linux-android') }}
-        run: cargo build --locked --workspace --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/debug.jsonl"
-      - if: ${{ !endsWith(matrix.target, '-linux-android') }}
-        run: cargo test --locked --workspace --target $env:TARGET
-      - name: Link Android tests without running them
-        if: endsWith(matrix.target, '-linux-android')
-        run: cargo ndk --target $env:TARGET --platform 28 test --locked --workspace --no-run
-      - name: Check the release dependency graph for FFmpeg
-        run: |
-          $graph = cargo tree --locked --package $env:CORE_LIBRARY_PACKAGE --target $env:TARGET --edges normal,build --prefix none
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($graph -match '^(ffmpeg-next|ffmpeg-sys-next|shinki-emu-ffmpeg) ') {
-            throw 'The release dependency graph contains FFmpeg.'
-          }
-      - name: Build the exact release cdylib and record Cargo outputs
-        run: |
-          if ($env:TARGET.EndsWith('-linux-android')) {
-            # Keep Cargo's JSON stream by invoking Cargo with cargo-ndk's environment.
-            $ndk = cargo ndk-env --target $env:TARGET --platform 28 --json | ConvertFrom-Json -AsHashtable
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($entry in $ndk.GetEnumerator()) {
-              [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
-            }
-            $env:_CARGO_NDK_LINK_CLANG = $ndk.CLANG_PATH
-            $env:_CARGO_NDK_LINK_TARGET = "--target=$($env:TARGET)28"
-          }
-          cargo build --locked --release --lib --package $env:CORE_LIBRARY_PACKAGE --target $env:TARGET --message-format=json > "$env:CORE_BUILD_INPUT/cargo.jsonl"
-      - name: Install the pinned Rust license collector
-        run: cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
-      - name: Resolve the target runtime and license closure
-        run: >
-          cargo run --manifest-path ../CoreKit/Cargo.toml --locked -p shinki-emu-core-closure
-          --target host-tuple --target-dir "$env:RUNNER_TEMP/shinki-core-closure" --
-          --source . --corekit ../CoreKit --producer $env:CORE_PRODUCER
-          --library-package $env:CORE_LIBRARY_PACKAGE --plugin-id $env:CORE_PLUGIN
-          --target $env:TARGET --mode standalone
-          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --output "$env:CORE_BUILD_INPUT/closure.json"
-      - name: Require a self-contained macOS runtime closure
-        if: runner.os == 'macOS'
-        run: |
-          $closure = Get-Content -Raw -LiteralPath "$env:CORE_BUILD_INPUT/closure.json" | ConvertFrom-Json
-          if ($closure.runtime.Count -ne 0) {
-            throw "Unexpected macOS runtime dylibs: $($closure.runtime.dest -join ', ')"
-          }
-      - name: Stage the reported core and its manifest
-        run: >
-          python -B ../CoreKit/tools/core-ci/stage_core.py
-          --source . --repo $env:CORE_REPO --commit $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT
-          --version $env:SHINKI_EMU_PRODUCT_VERSION --plugin-id $env:CORE_PLUGIN
-          --producer $env:CORE_PRODUCER --library-package $env:CORE_LIBRARY_PACKAGE
-          --target $env:TARGET --mode standalone
-          --cargo-messages "$env:CORE_BUILD_INPUT/cargo.jsonl" --closure "$env:CORE_BUILD_INPUT/closure.json"
-          --output $env:CORE_ARTIFACT
-      - name: Check the staged macOS dylib and its 14.2 floor
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          python -B -m zipfile -e "$CORE_ARTIFACT"/*.zip "$CORE_BUILD_INPUT/staged"
-          dylib="$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.dylib"
-          codesign --verify --strict "$dylib"
-          test "$(otool -D "$dylib" | tail -n 1)" = '@rpath/libshinki_emu_lucifen.dylib'
-          xcrun vtool -show-build "$dylib" | awk '$1 == "minos" {print $2}' | grep -Fx '14.2'
-          xcrun nm -gUj "$dylib" | grep -x '_shinki_emu_query'
-      - name: Check the staged Android ELF
-        if: endsWith(matrix.target, '-linux-android')
-        shell: bash
-        run: |
-          python -B -m zipfile -e "$CORE_ARTIFACT"/*.zip "$CORE_BUILD_INPUT/staged"
-          so="$CORE_BUILD_INPUT/staged/libshinki_emu_lucifen.so"
-          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$readelf" -lW "$so" | python -c 'import sys; load = [int(line.split()[-1], 16) for line in sys.stdin if line.lstrip().startswith("LOAD ")]; sys.exit(0 if load and min(load) >= 0x4000 else "Android core LOAD alignment must be at least 16 KiB")'
-          "$readelf" --dyn-syms -W "$so" | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" && $8 == "shinki_emu_query" { found = 1 } END { exit !found }'
-          dynamic=$("$readelf" -dW "$so")
-          if grep -E '\(NEEDED\).*\[lib(av(codec|device|filter|format|util)|sw(resample|scale))\.so' <<< "$dynamic"; then
-            echo 'Android core must not import FFmpeg libraries.' >&2
-            exit 1
-          fi
-      - name: Verify staged bytes and record the archive SHA-256
-        run: |
-          python -B ../CoreKit/tools/core-ci/verify_core_asset.py $env:CORE_ARTIFACT --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $receipt = Get-Content -Raw -LiteralPath "$env:CORE_ARTIFACT/receipt.json" | ConvertFrom-Json
-          if ($receipt.repo -cne $env:CORE_REPO -or $receipt.commit -cne $env:SHINKI_EMU_PRODUCT_SOURCE_COMMIT -or
-              $receipt.version -cne $env:SHINKI_EMU_PRODUCT_VERSION) {
-            throw 'The verified artifact does not match this repository, commit, and product version.'
-          }
-          "Verified $($receipt.archive.name) from $($receipt.commit) (SHA-256: $($receipt.archive.sha256))" >> $env:GITHUB_STEP_SUMMARY
-      - name: Check the v2 package against the native descriptor
-        run: >
-          python -B ../CoreKit/tools/core-ci/verify_product_runtime.py $env:CORE_ARTIFACT --source .
-          --target $env:TARGET --plugin-id $env:CORE_PLUGIN --mode standalone
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: >-
-          needs.release-inputs.outputs.version != '' || github.event.repository.private == true ||
-          (github.event_name == 'workflow_dispatch' && inputs.upload_reviewed_artifact == true)
-        with:
-          name: standalone-shinki.emu.lucifen-${{ env.TARGET }}
-          path: ${{ env.CORE_ARTIFACT }}
-          if-no-files-found: error
-          overwrite: true
-          compression-level: 0
-
-  ios:
-    needs: release-inputs
-    if: >-
-      github.event_name != 'pull_request' && !cancelled() && (needs.release-inputs.result == 'success' ||
-        (needs.release-inputs.result == 'skipped' && (github.event_name != 'push' || github.ref_type != 'tag')))
-    strategy:
-      max-parallel: 2
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-ios, runner: macos-15 }
-          - { target: aarch64-apple-ios-sim, runner: macos-15 }
-          - { target: x86_64-apple-ios, runner: macos-15-intel }
-    name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
-    env:
-      TARGET: ${{ matrix.target }}
-      MODE: signed-input
-      COREKIT_REV: 35f7db403eb294afccc65f199e60c99a5656f984
-      CORE_REPO: https://github.com/${{ github.repository }}
-      PLUGIN_ID: shinki.emu.lucifen
-      PRODUCER: shinki-emu-lucifen
-      LIBRARY_PACKAGE: shinki-emu-core-shinki-emu-lucifen
-      SHINKI_EMU_PRODUCT_SOURCE_COMMIT: ${{ github.sha }}
-      SHINKI_EMU_PRODUCT_VERSION: >-
-        ${{ case(github.event_name == 'workflow_dispatch', inputs.version,
-          needs.release-inputs.outputs.version || format('0.0.0-ci.{0}', github.run_number)) }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_TERM_COLOR: always
-    defaults:
-      run:
-        shell: bash
-        working-directory: core
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: core
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: Project-Shinkirou/ShinkiEMU-CoreKit
-          ref: ${{ env.COREKIT_REV }}
-          path: CoreKit
-          token: ${{ secrets.COREKIT_READ_TOKEN || github.token }}
-          persist-credentials: false
-      - name: Install the current stable Rust toolchain
-        run: rustup update stable --no-self-update
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
-        with:
-          python-version: '3.11'
-      - name: Check native build inputs
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C ../CoreKit rev-parse HEAD)" = "$COREKIT_REV"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/shinki-target" >> "$GITHUB_ENV"
-      - name: Install iOS native build prerequisites
-        run: brew install autoconf automake libtool pkgconf nasm yasm
-      - run: rustup target add "$TARGET"
-      - name: Link the iOS framework binary
         env:
-          IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          STANDALONE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.standalone_only }}
+          ROWS: >-
+            [
+              {"target":"x86_64-pc-windows-msvc","runner":"windows-2022","mode":"standalone"},
+              {"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-24.04","mode":"standalone"},
+              {"target":"x86_64-apple-darwin","runner":"macos-15-intel","mode":"standalone"},
+              {"target":"aarch64-apple-darwin","runner":"macos-15","mode":"standalone"},
+              {"target":"aarch64-linux-android","runner":"ubuntu-24.04","mode":"standalone"},
+              {"target":"x86_64-linux-android","runner":"ubuntu-24.04","mode":"standalone"},
+              {"target":"aarch64-apple-ios","runner":"macos-15","mode":"signed-input"},
+              {"target":"aarch64-apple-ios-sim","runner":"macos-15","mode":"signed-input"},
+              {"target":"x86_64-apple-ios","runner":"macos-15-intel","mode":"signed-input"}
+            ]
         run: |
-          mkdir -p .work
-          cargo build --locked --release --lib -p "$LIBRARY_PACKAGE" \
-            --target "$TARGET" --message-format=json-render-diagnostics | tee .work/cargo.jsonl
-      - name: Resolve the library, runtime and license closure
-        run: |
-          cargo install cargo-about --locked --version 0.9.3 --features cli --bin cargo-about
-          cargo run --manifest-path ../CoreKit/Cargo.toml --locked -p shinki-emu-core-closure \
-            --target host-tuple --target-dir "$RUNNER_TEMP/shinki-core-closure" -- \
-            --source . --corekit ../CoreKit --producer "$PRODUCER" --library-package "$LIBRARY_PACKAGE" \
-            --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE" \
-            --cargo-messages .work/cargo.jsonl --output .work/closure.json
-      - name: Stage and verify the core artifact
-        working-directory: .
-        run: |
-          python -B CoreKit/tools/core-ci/stage_core.py \
-            --source core --repo "$CORE_REPO" --commit "$SHINKI_EMU_PRODUCT_SOURCE_COMMIT" \
-            --version "$SHINKI_EMU_PRODUCT_VERSION" --plugin-id "$PLUGIN_ID" \
-            --producer "$PRODUCER" --library-package "$LIBRARY_PACKAGE" --target "$TARGET" --mode "$MODE" \
-            --cargo-messages core/.work/cargo.jsonl --closure core/.work/closure.json --output core-artifact
-          python -B CoreKit/tools/core-ci/verify_core_asset.py core-artifact \
-            --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE"
-          python -B CoreKit/tools/core-ci/verify_product_runtime.py core-artifact --source core \
-            --plugin-id "$PLUGIN_ID" --target "$TARGET" --mode "$MODE"
-      - name: Package the iOS device release input
-        if: needs.release-inputs.outputs.version != '' && matrix.target == 'aarch64-apple-ios'
-        run: >
-          python -B ../CoreKit/tools/core-ci/archive_signed_input.py
-          --stage ../core-artifact --source . --target "$TARGET" --plugin-id "$PLUGIN_ID"
-          --producer "$PRODUCER" --library-package "$LIBRARY_PACKAGE"
-          --cargo-messages .work/cargo.jsonl --closure .work/closure.json --output ../mobile-zip
-      - uses: actions/upload-artifact@v7
-        if: needs.release-inputs.outputs.version != '' && matrix.target == 'aarch64-apple-ios'
-        with:
-          name: standalone-shinki.emu.lucifen-aarch64-apple-ios
-          path: mobile-zip/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
+          rows=$(jq -c --arg release "$RELEASE_VERSION" --arg standalone "$STANDALONE_ONLY" 'map(select($standalone != "true" or .mode == "standalone"))' <<< "$ROWS")
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            rows=$(jq -c 'map(select(.target == "x86_64-unknown-linux-gnu"))' <<< "$rows")
+          fi
+          matrix=$(jq -c '{include: .}' <<< "$rows")
+          targets=$(jq -c 'map(select(.mode == "standalone" or .target == "aarch64-apple-ios") | .target) + ["aarch64-unknown-linux-ohos","wasm32-unknown-emscripten"]' <<< "$rows")
+          printf 'matrix=%s\ntargets=%s\n' "$matrix" "$targets" >> "$GITHUB_OUTPUT"
+
+  core:
+    needs: plan
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@f107fa1ccccabf008d3663fa5fe34641a5dbbbd8
+    with:
+      corekit-rev: f107fa1ccccabf008d3663fa5fe34641a5dbbbd8
+      platform-setup: true
+      verify-product-runtime: true
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      mode: ${{ matrix.mode }}
+      archive-signed-input: ${{ matrix.target == 'aarch64-apple-ios' && needs.plan.outputs.version != '' }}
+      plugin-id: shinki.emu.lucifen
+      producer: shinki-emu-lucifen
+      library-package: shinki-emu-core-shinki-emu-lucifen
+      timeout-minutes: 360
+      version: ${{ inputs.version || needs.plan.outputs.version || format('0.0.0-ci.{0}', github.run_number) }}
+      upload: ${{ (needs.plan.outputs.version != '' && (matrix.mode == 'standalone' || matrix.target == 'aarch64-apple-ios')) || (github.event_name == 'workflow_dispatch' && inputs.upload_reviewed_artifact) }}
 
   ohos:
-    needs: release-inputs
-    if: needs.release-inputs.outputs.version != ''
+    needs: plan
+    if: needs.plan.outputs.version != ''
     uses: ./.github/workflows/ohos-input.yml
     with:
-      version: ${{ needs.release-inputs.outputs.version }}
+      version: ${{ needs.plan.outputs.version }}
 
   web:
-    needs: release-inputs
-    if: needs.release-inputs.outputs.version != ''
+    needs: plan
+    if: needs.plan.outputs.version != ''
     uses: ./.github/workflows/web.yml
     with:
-      target: ${{ needs.release-inputs.outputs.web }}
+      target: ${{ needs.plan.outputs.web }}
 
   publish:
-    needs: [release-inputs, native, ios, ohos, web]
-    if: github.repository_owner == 'Project-Shinkirou' && needs.release-inputs.outputs.version != ''
+    needs: [plan, core, ohos, web]
+    if: github.repository_owner == 'Project-Shinkirou' && needs.plan.outputs.version != ''
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@35f7db403eb294afccc65f199e60c99a5656f984
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@f107fa1ccccabf008d3663fa5fe34641a5dbbbd8
     with:
-      corekit-rev: 35f7db403eb294afccc65f199e60c99a5656f984
+      corekit-rev: f107fa1ccccabf008d3663fa5fe34641a5dbbbd8
       plugin-id: shinki.emu.lucifen
-      targets: ${{ needs.release-inputs.outputs.targets }}
-      artifact-pattern: standalone-shinki.emu.lucifen-*
+      targets: ${{ needs.plan.outputs.targets }}
+      artifact-pattern: '*-shinki.emu.lucifen-*'

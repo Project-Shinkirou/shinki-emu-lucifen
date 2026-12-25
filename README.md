@@ -59,11 +59,13 @@ cargo test --locked --workspace --target "$target"
 
 On Linux, expose the pinned FFmpeg provider's built `lib` directory through `LD_LIBRARY_PATH` before running workspace tests. For Android, set `ANDROID_NDK_HOME` to the CI-pinned NDK and run `cargo ndk --target aarch64-linux-android --platform 28 test --locked --workspace --no-run` (replace the target with `x86_64-linux-android` for x64). CI compiles the Android tests without a device.
 
-Use the exact CoreKit commit recorded in [CI](.github/workflows/ci.yml). If CoreKit is private, set `COREKIT_READ_TOKEN` to a read-only token for it.
+Use the exact CoreKit commit recorded in [CI](.github/workflows/ci.yml).
 
 ## CI packages
 
-Each native job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output, using the selected MSVC redistributable directory on Windows. It stages the ZIP, `core.json`, and `receipt.json` outside the checkout and verifies the package before upload. The ABI descriptor and package use `0.1.0-ci.<run-number>` for branch pushes and pull requests, the exact `version` supplied to `workflow_dispatch`, or the SemVer in the release tag. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The job summary records the verified archive SHA-256.
+[The producer entry point](.shinki/core-ci.py) runs engine checks and records the locked release build. The pinned CoreKit `core-ci.yml` provides platform tools, resolves dependencies and license notices, and validates the staged package against the runtime descriptor. Routine pull requests check Linux x64. Branch pushes do not start a release.
+
+Each native job builds its own release cdylib. CI resolves the native dependencies and licenses from that build's Cargo output, using the selected MSVC redistributable directory on Windows. It stages the ZIP, `core.json`, and `receipt.json` outside the checkout and verifies the package before upload. The ABI descriptor and package use `0.0.0-ci.<run-number>` for pull requests, the exact `version` supplied to `workflow_dispatch`, or the SemVer in the release tag. The receipt and the manifest's `source-commit.txt` bind the archive to the Lucifen checkout SHA. The receipt records the archive SHA-256.
 
 Outside release runs, private CI uploads the verified artifact. Public CI uploads it on manual dispatch with `upload_reviewed_artifact` enabled after license review.
 
@@ -71,7 +73,7 @@ Outside release runs, private CI uploads the verified artifact. Public CI upload
 
 1. Review redistribution and publish the required ShinkiEMU Manager release first.
 2. Tag a reviewed commit already on this repository's `main`. Use the exact product SemVer as the tag, for example `0.1.0-beta.1`, with no prefix. Reserve creation, updates, and deletion of these tags for release maintainers in the repository ruleset.
-3. CI publishes the verified standalone ZIPs once all six target jobs succeed. If the build needs a retry, rerun all jobs for that tag run.
+3. CoreKit verifies the desktop, Android and Web ZIPs and the iOS and OpenHarmony composition archives before publishing. The host signs the assembled mobile packages. For transient runner failures, rerun only the failed jobs.
 
 ## Local OpenHarmony integration
 

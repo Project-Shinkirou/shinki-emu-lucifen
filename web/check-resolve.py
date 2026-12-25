@@ -11,7 +11,7 @@ PRODUCER = "shinki-emu-core-shinki-emu-lucifen"
 REPO = "https://github.com/Project-Shinkirou/RoukakuEngine"
 EXPECTED = {
     "roukaku-" + name for name in (
-        "asset byte-source core media media-core observability package platform "
+        "asset byte-source core legacy-media media media-core observability package platform "
         "platform-common plugin-abi property-derive target text ui-core worker-budget"
     ).split()
 }

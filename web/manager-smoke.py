@@ -23,6 +23,16 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page()
+        # Exercise the real Web Audio clock and graph without opening an output device.
+        page.add_init_script("""
+            window.AudioContext = class extends AudioContext {
+                constructor(options) {
+                    super({ ...options, sinkId: { type: 'none' } })
+                    if (this.sinkId?.type !== 'none') throw Error('Null audio sink unavailable')
+                }
+            }
+        """)
+
         def log(*fields):
             print(*fields, file=sys.stderr, flush=True)
 

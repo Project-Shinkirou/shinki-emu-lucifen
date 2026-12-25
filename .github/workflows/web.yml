@@ -5,37 +5,21 @@ on:
       target:
         required: true
         type: string
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
 permissions:
   contents: read
 jobs:
   browser:
-    if: >-
-      (github.event_name == 'push' && github.ref_type == 'tag') ||
-      (github.head_ref == 'ci/lucifen-catalog-v3' &&
-        github.event.pull_request.base.sha == '6cd2ff43f38c273cd411298994ffc04fcf4bf54c' &&
-        github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      COREKIT_SHA: 35f7db403eb294afccc65f199e60c99a5656f984
-      ROUKAKU_SHA: 7acb79146ca0bfb382a76563007caee5481ec491
+      HEAD_SHA: ${{ github.sha }}
+      COREKIT_SHA: f107fa1ccccabf008d3663fa5fe34641a5dbbbd8
+      ROUKAKU_SHA: ff990a944414a4a518163dea42ac31315f1ade55
       MANAGER_SHA: 13e13bb11a370c15e759c7e6aee0a2be8c4056dd
       CARGO_HOME: ${{ github.workspace }}/cargo-home
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
-      - name: Require the reviewed four-file Web integration diff
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" |
-            jq -e '[.files[].filename] | sort == [".github/workflows/ci.yml", ".github/workflows/web.yml", ".shinki/web-target.json", "web/web.json"]'
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.HEAD_SHA }}
@@ -59,7 +43,7 @@ jobs:
         run: |
           mkdir -p evidence
           {
-            echo "PR head $HEAD_SHA"
+            echo "Tag commit $HEAD_SHA"
             echo "Event SHA $GITHUB_SHA"
             echo "Checkout $(git -C lucifen rev-parse HEAD)"
             echo "CoreKit $(git -C CoreKit rev-parse HEAD)"
@@ -88,23 +72,6 @@ jobs:
           cp Manager/.work/player/web/v2/{core.json,shinki.emu.lucifen-web.zip} evidence/
           cd evidence
           sha256sum core.json shinki.emu.lucifen-web.zip | tee SHA256SUMS
-      - name: Verify a preview receipt from the exact browser-tested ZIP
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          target=$(jq -er '.target | select(. == "wasm32-unknown-emscripten")' lucifen/.shinki/web-target.json)
-          python3 -B CoreKit/tools/core-ci/stage_web.py \
-            --source lucifen --repo "https://github.com/$GITHUB_REPOSITORY" --commit "$HEAD_SHA" \
-            --target "$target" --plugin shinki.emu.lucifen --version "0.0.0-preview.${HEAD_SHA:0:12}" \
-            --bundle evidence/shinki.emu.lucifen-web.zip --output evidence/preview
-      - uses: actions/upload-artifact@v7
-        if: github.event_name == 'pull_request'
-        with:
-          name: lucifen-web-${{ env.HEAD_SHA }}
-          path: evidence/
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Verify and stage the tagged standalone artifact
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
