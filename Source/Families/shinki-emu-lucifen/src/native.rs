@@ -48,6 +48,7 @@ macro_rules! capabilities {
             abi::CAP_CPU_SURFACE => 1,
             abi::CAP_NATIVE_EMBEDDED_TEXT => 1,
             abi::CAP_RENDER_EXTENT => 1,
+            b"shinki.emu.caption_output" => 1,
             abi::CAP_TEXT_HOOK => 1,
             abi::CAP_ASYNC_TEXT => 1,
             $($extra => $version,)*
@@ -56,7 +57,10 @@ macro_rules! capabilities {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const CAPABILITIES: abi::BehaviorQuery = capabilities!(abi::ASSET_UPSCALE_SERVICE => 1);
+const CAPABILITIES: abi::BehaviorQuery = capabilities!(
+    abi::GPU_SCENE_SERVICE => 1,
+    abi::ASSET_UPSCALE_SERVICE => 1
+);
 #[cfg(target_arch = "wasm32")]
 const CAPABILITIES: abi::BehaviorQuery = capabilities!();
 const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {

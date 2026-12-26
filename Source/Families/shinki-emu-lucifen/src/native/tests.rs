@@ -339,7 +339,16 @@ fn android_context_negotiation_requires_the_matching_abi_and_valid_handles() {
 }
 
 #[test]
-fn declares_asset_upscale() {
-    // SAFETY: the descriptor and its behavior callback are owned by this module.
-    assert!(unsafe { descriptor().supports(abi::ASSET_UPSCALE_SERVICE, 1) }.unwrap());
+fn declares_asset_upscale_and_independent_output_capabilities() {
+    let descriptor = descriptor();
+    for key in [
+        abi::ASSET_UPSCALE_SERVICE,
+        abi::GPU_SCENE_SERVICE,
+        b"shinki.emu.caption_output",
+        abi::CAP_TEXT_HOOK,
+    ] {
+        // SAFETY: the descriptor and its behavior callback are owned by this module.
+        assert!(unsafe { descriptor.supports(key, 1) }.unwrap());
+        assert_eq!(unsafe { descriptor.supports(key, 2) }, Err(abi::INCOMPATIBLE));
+    }
 }
