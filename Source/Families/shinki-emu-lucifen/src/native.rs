@@ -42,7 +42,23 @@ const AUDIO_DEVICE_LABELS: &[abi::Bytes] = &[
     abi::Bytes::from_static(b"Native audio"),
     abi::Bytes::from_static(b"Clocked null audio (test only)"),
 ];
-const CAPABILITIES: abi::BehaviorQuery = abi::behaviors!(abi::CAP_CPU_SURFACE => 1, abi::CAP_NATIVE_EMBEDDED_TEXT => 1, abi::CAP_RENDER_EXTENT => 1, abi::CAP_TEXT_HOOK => 1, abi::CAP_ASYNC_TEXT => 1);
+macro_rules! capabilities {
+    ($($extra:expr => $version:expr),*) => {
+        abi::behaviors!(
+            abi::CAP_CPU_SURFACE => 1,
+            abi::CAP_NATIVE_EMBEDDED_TEXT => 1,
+            abi::CAP_RENDER_EXTENT => 1,
+            abi::CAP_TEXT_HOOK => 1,
+            abi::CAP_ASYNC_TEXT => 1,
+            $($extra => $version,)*
+        )
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const CAPABILITIES: abi::BehaviorQuery = capabilities!(abi::ASSET_UPSCALE_SERVICE => 1);
+#[cfg(target_arch = "wasm32")]
+const CAPABILITIES: abi::BehaviorQuery = capabilities!();
 const RENDER: abi::RenderExtentSupport = abi::RenderExtentSupport {
     min: abi::Extent {
         width: 64,

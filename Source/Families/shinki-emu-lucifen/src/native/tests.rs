@@ -337,3 +337,9 @@ fn android_context_negotiation_requires_the_matching_abi_and_valid_handles() {
         assert!(table.is_null());
     }
 }
+
+#[test]
+fn declares_asset_upscale() {
+    // SAFETY: the descriptor and its behavior callback are owned by this module.
+    assert!(unsafe { descriptor().supports(abi::ASSET_UPSCALE_SERVICE, 1) }.unwrap());
+}
