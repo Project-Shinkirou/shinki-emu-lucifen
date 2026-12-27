@@ -1,26 +1,47 @@
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod browser;
+
 use crate::worker_fs::{self as fs, File};
 use shinki_emu_lucifen_formats::{Archive, Bootstrap, SCRIPT_ARCHIVE, Sob, member_key};
 use std::{
     collections::BTreeMap,
-
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
 const BOOTSTRAP: &str = "gameinit.sob";
 
-struct Mounted {
-    file: File,
+struct Mounted<R = File> {
+    file: R,
     index: Archive,
     key: Option<(u32, u32)>,
 }
 
 impl Mounted {
-    fn open(mut file: File, name: &str, key: Option<(u32, u32)>) -> io::Result<Self> {
-        let index = Archive::open(name, file.metadata()?.len(), key, |offset, bytes| {
+    fn open(file: File, name: &str, key: Option<(u32, u32)>) -> io::Result<Self> {
+        let size = file.metadata()?.len();
+        Self::from_reader(file, size, name, key)
+    }
+}
+
+impl<R: Read + Seek> Mounted<R> {
+    fn from_reader(
+        mut file: R,
+        size: u64,
+        name: &str,
+        key: Option<(u32, u32)>,
+    ) -> io::Result<Self> {
+        let index = Archive::open(name, size, key, |offset, bytes| {
             read_at(&mut file, offset, bytes)
         })?;
         Ok(Self { index, file, key })
+    }
+
+    fn bootstrap(&mut self) -> io::Result<Bootstrap> {
+        let bytes = self
+            .read(BOOTSTRAP, 16 * 1024 * 1024)?
+            .ok_or_else(|| missing(BOOTSTRAP))?;
+        Sob::parse(&bytes)?.archive_keys()
     }
 
     fn read(&mut self, member: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -70,10 +91,7 @@ impl GameAssets {
             .get(SCRIPT_ARCHIVE)
             .ok_or_else(|| missing(SCRIPT_ARCHIVE))?;
         let mut script = Mounted::open(File::open(path)?, SCRIPT_ARCHIVE, None)?;
-        let bytes = script
-            .read(BOOTSTRAP, 16 * 1024 * 1024)?
-            .ok_or_else(|| missing(BOOTSTRAP))?;
-        let declared_keys = Sob::parse(&bytes)?.archive_keys()?;
+        let declared_keys = script.bootstrap()?;
         Ok(Self {
             catalog,
             media_catalog: BTreeMap::new(),
@@ -143,7 +161,7 @@ impl GameAssets {
     }
 }
 
-fn read_at(file: &mut File, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+fn read_at(file: &mut (impl Read + Seek), offset: u64, bytes: &mut [u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(bytes)
 }

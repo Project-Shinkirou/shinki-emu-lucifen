@@ -3360,6 +3360,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "cpal",
+ "encoding_rs",
  "image",
  "kira",
  "ndk-context",

@@ -196,6 +196,19 @@ impl Archive {
         self.entries.values()
     }
 
+    /// Includes the shared prefix exactly as returned by read_member.
+    pub fn member_size(&self, entry: &Entry) -> u64 {
+        if entry.size == 0 {
+            return 0;
+        }
+        let payload = if entry.unpacked != 0 {
+            entry.unpacked
+        } else {
+            entry.stored
+        };
+        u64::from(payload) + self.prefix.len() as u64
+    }
+
     pub fn read_member(
         &self,
         entry: &Entry,
@@ -205,14 +218,9 @@ impl Archive {
         if entry.size == 0 {
             return Ok(Vec::new());
         }
-        let decoded = if entry.unpacked != 0 {
-            entry.unpacked
-        } else {
-            entry.stored
-        } as usize;
-        let total = decoded
-            .checked_add(self.prefix.len())
-            .ok_or_else(|| invalid("LPK member length overflow"))?;
+        let total = usize::try_from(self.member_size(entry))
+            .map_err(|_| invalid("LPK member length overflow"))?;
+        let decoded = total - self.prefix.len();
         if total > limit.min(MAX_MEMBER) || entry.stored as usize > MAX_MEMBER {
             return Err(invalid("LPK member exceeds the decode limit"));
         }
@@ -551,6 +559,8 @@ mod tests {
         })
         .unwrap();
         let packed = lpk.entry("b").unwrap().unwrap();
+        assert_eq!(lpk.member_size(lpk.entry("a").unwrap().unwrap()), 7);
+        assert_eq!(lpk.member_size(packed), 5);
         let packed_source = &original[packed.offset as usize..][..packed.stored as usize];
         let mut replacements = Replacements::default();
         replacements.insert("A", "a".into(), 8).unwrap();

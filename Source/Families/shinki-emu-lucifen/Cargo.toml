@@ -23,7 +23,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 shinki-emu-abi = { workspace = true, features = ["diagnostic-bridge"] }
-shinki-emu-sdk = { workspace = true, features = ["storage", "runtime", "text", "audio", "video", "image"] }
+shinki-emu-sdk = { workspace = true, features = ["vfs", "storage", "runtime", "text", "audio", "video", "image"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 roukaku-platform.workspace = true

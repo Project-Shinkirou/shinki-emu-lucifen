@@ -91,6 +91,36 @@ fn game(root: &Path) {
     std::fs::write(root.join("ScRiPt.LpK"), script).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn browser_reads_lpk_members_through_the_optional_abi() {
+    use shinki_emu_sdk::vfs::{Browser, Format};
+
+    let root = tempfile::tempdir().unwrap();
+    game(root.path());
+    let table = unsafe { API.table::<abi::VfsV1>(abi::VFS_EXTENSION, abi::VfsV1::HEADER) }
+        .unwrap()
+        .unwrap();
+    let browser = unsafe { Browser::open(table, root.path()) }.unwrap();
+    let entries = browser.entries().unwrap();
+    for path in [
+        "logical/script/gameinit.sob",
+        "archive/script.lpk/gameinit.sob",
+    ] {
+        let entry = entries.iter().find(|entry| entry.path == path).unwrap();
+        let mut head = [0; 4];
+        let len = browser.read(entry.id, Format::Raw, 0, &mut head).unwrap();
+        assert_eq!(len, 4);
+        assert_eq!(&head, b"SOB0");
+        assert_eq!(
+            browser
+                .read(entry.id, Format::Raw, entry.size, &mut head)
+                .unwrap(),
+            0
+        );
+    }
+}
+
 #[test]
 fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
     let mut api = ptr::null();
