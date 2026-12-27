@@ -507,6 +507,54 @@ struct Transition {
     feedback: Option<(u32, Arc<Surface>)>,
 }
 
+// A rule texture contains palette indices. Compute the integer ramp once per
+// index, including the original truncation and the hard cut at zero softness.
+fn transition_weights(progress: u8, softness: i32) -> [u8; 256] {
+    let progress = i32::from(progress);
+    if softness == 0 {
+        return std::array::from_fn(|i| if (i as i32) < progress { 255 } else { 0 });
+    }
+    let threshold = progress * (256 + softness) / 255;
+    std::array::from_fn(|i| ((threshold - i as i32) * 255 / softness).clamp(0, 255) as u8)
+}
+
+fn blend_transition(source: &[u8], target: &mut [u8], mask: Option<(&[u8], i32)>, progress: u8) {
+    let pairs = source
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(target.as_chunks_mut::<4>().0);
+    if let Some((indices, softness)) = mask {
+        let weights = transition_weights(progress, softness);
+        for ((old, new), &index) in pairs.zip(indices) {
+            match weights[usize::from(index)] {
+                0 => *new = *old,
+                255 => {}
+                alpha => mix_transition_pixel(old, new, alpha),
+            }
+        }
+    } else {
+        match progress {
+            0 => target.copy_from_slice(source),
+            255 => {}
+            alpha => {
+                for (old, new) in pairs {
+                    mix_transition_pixel(old, new, alpha);
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn mix_transition_pixel(old: &[u8; 4], new: &mut [u8; 4], alpha: u8) {
+    let alpha = u32::from(alpha);
+    for (before, after) in old.iter().zip(new) {
+        *after =
+            ((u32::from(*after) * alpha + u32::from(*before) * (255 - alpha) + 127) / 255) as u8;
+    }
+}
+
 impl Transition {
     fn blend(&self, source: &Surface, target: &mut Surface) {
         if let Some(TransitionTransform::ColorFlash { color, rise_ms }) = self.transform {
@@ -764,26 +812,14 @@ impl Transition {
             }
             return;
         }
-        let progress = i32::from(self.progress);
-        for (index, (old, new)) in source
-            .pixels
-            .chunks_exact(4)
-            .zip(target.pixels.chunks_exact_mut(4))
-            .enumerate()
-        {
-            let alpha = match &self.mask {
-                Some((indices, softness)) if *softness > 0 => {
-                    let threshold = progress * (256 + softness) / 255;
-                    ((threshold - i32::from(indices[index])) * 255 / softness).clamp(0, 255)
-                }
-                Some((indices, _)) => 255 * i32::from(i32::from(indices[index]) < progress),
-                None => progress,
-            } as u32;
-            for (before, after) in old.iter().zip(new) {
-                *after = ((u32::from(*after) * alpha + u32::from(*before) * (255 - alpha) + 127)
-                    / 255) as u8;
-            }
-        }
+        blend_transition(
+            &source.pixels,
+            &mut target.pixels,
+            self.mask
+                .as_ref()
+                .map(|(indices, softness)| (indices.as_ref(), *softness)),
+            self.progress,
+        );
     }
 
     fn blend_zoom_flip(&self, previous: &Surface, target: &mut Surface, mode: u8, sampling: u8) {
@@ -4097,6 +4133,40 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_transition_preserves_integer_rounding_and_all_four_channels() {
+        let indices: Vec<_> = (0..=255u8).collect();
+        let old: Vec<_> = indices.iter().flat_map(|&x| [x, 0, 255, x]).collect();
+        let next: Vec<_> = indices
+            .iter()
+            .flat_map(|&x| [255 - x, 255, 0, 255 - x])
+            .collect();
+        for softness in [None, Some(0), Some(1), Some(17), Some(127), Some(255)] {
+            for progress in 0..=255u8 {
+                let mut actual = next.clone();
+                blend_transition(
+                    &old,
+                    &mut actual,
+                    softness.map(|s| (indices.as_slice(), s)),
+                    progress,
+                );
+                let p = i32::from(progress);
+                for (i, channel) in actual.into_iter().enumerate() {
+                    let index = i32::from(indices[i / 4]);
+                    let alpha = match softness {
+                        Some(0) => 255 * i32::from(index < p),
+                        Some(s) => ((p * (256 + s) / 255 - index) * 255 / s).clamp(0, 255),
+                        None => p,
+                    };
+                    let expected =
+                        (i32::from(next[i]) * alpha + i32::from(old[i]) * (255 - alpha) + 127)
+                            / 255;
+                    assert_eq!(channel, expected as u8);
+                }
+            }
+        }
+    }
 
     #[test]
     fn constant_opacity_blit_mixes_rgb_and_preserves_destination_alpha() {
