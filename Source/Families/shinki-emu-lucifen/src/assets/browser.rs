@@ -5,8 +5,8 @@ use shinki_emu_lucifen_formats::decode_elg;
 use shinki_emu_sdk::vfs::{self, Entry, Format, IndexedVfs, ReadOnlyVfs};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
-    io::{self, Read, Seek},
+    collections::{BTreeMap, HashSet},
+    io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -19,7 +19,9 @@ pub(crate) fn mount(root: &Path) -> io::Result<Box<dyn ReadOnlyVfs>> {
             let _ = game.mount(&name, key);
         }
     }
-    browse(game.archives)
+    let inner = browse(game.archives)?;
+    let loose = vfs::DirectoryVfs::new(root)?;
+    overlay(inner, Loose::Native(loose))
 }
 
 pub(crate) fn mount_tree(tree: shinki_emu_abi::FileTreeV1) -> io::Result<Box<dyn ReadOnlyVfs>> {
@@ -55,7 +57,159 @@ pub(crate) fn mount_tree(tree: shinki_emu_abi::FileTreeV1) -> io::Result<Box<dyn
             );
         }
     }
-    browse(archives)
+    let inner = browse(archives)?;
+    overlay(inner, Loose::Tree(tree))
+}
+
+enum Loose {
+    Native(vfs::DirectoryVfs),
+    Tree(vfs::FileTreeVfs),
+}
+
+impl Loose {
+    fn entries(&self) -> io::Result<Vec<Entry>> {
+        match self {
+            Self::Native(vfs) => vfs.entries(),
+            Self::Tree(vfs) => vfs.entries(),
+        }
+    }
+
+    fn open(&self, path: &str) -> io::Result<vfs::VfsReader> {
+        match self {
+            Self::Native(vfs) => vfs.open(path).map(vfs::VfsReader::Native),
+            Self::Tree(vfs) => vfs.open(path).map(vfs::VfsReader::Tree),
+        }
+    }
+}
+
+enum OverlaySource {
+    Inner(u64),
+    Loose(String),
+}
+
+struct Overlay {
+    inner: Box<dyn ReadOnlyVfs>,
+    loose: Loose,
+    entries: Vec<Entry>,
+    sources: Vec<OverlaySource>,
+    cache: vfs::ReadCache,
+}
+
+fn loose_path(relative: &str) -> Option<String> {
+    let lower = relative.to_ascii_lowercase();
+    if lower.starts_with(".shinki/")
+        || lower.starts_with("savedata/")
+        || lower.starts_with("save/")
+    {
+        return None;
+    }
+    let extension = lower
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or_default();
+    if matches!(extension, "lpk" | "exe" | "dll" | "sig" | "sys" | "ico") {
+        return None;
+    }
+    Some(format!("logical/{lower}"))
+}
+
+fn overlay(inner: Box<dyn ReadOnlyVfs>, loose: Loose) -> io::Result<Box<dyn ReadOnlyVfs>> {
+    let mut entries = Vec::new();
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    // Loose media files override same-named archive members, matching the runtime's media lookup.
+    for entry in loose.entries()? {
+        let Some(path) = loose_path(&entry.path) else {
+            continue;
+        };
+        if !seen.insert(path.to_ascii_lowercase()) {
+            continue;
+        }
+        entries.push(Entry {
+            id: entries.len() as u64,
+            path: path.clone(),
+            size: entry.size,
+            formats: vfs::formats_for(&path),
+        });
+        sources.push(OverlaySource::Loose(entry.path));
+    }
+    for entry in inner.entries()? {
+        let lower = entry.path.to_ascii_lowercase();
+        if lower.starts_with("logical/") && seen.contains(&lower) {
+            continue;
+        }
+        if !seen.insert(lower) {
+            continue;
+        }
+        entries.push(Entry {
+            id: entries.len() as u64,
+            path: entry.path,
+            size: entry.size,
+            formats: entry.formats,
+        });
+        sources.push(OverlaySource::Inner(entry.id));
+    }
+    Ok(Box::new(Overlay {
+        inner,
+        loose,
+        entries,
+        sources,
+        cache: vfs::ReadCache::default(),
+    }))
+}
+
+impl ReadOnlyVfs for Overlay {
+    fn entries(&self) -> io::Result<Vec<Entry>> {
+        Ok(self.entries.clone())
+    }
+
+    fn index(&self) -> io::Result<std::borrow::Cow<'_, [Entry]>> {
+        Ok(std::borrow::Cow::Borrowed(&self.entries))
+    }
+
+    fn read(&self, id: u64, format: Format, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+        let row = usize::try_from(id).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let entry = self
+            .entries
+            .get(row)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if format != Format::Raw && !entry.formats.contains(&format) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        match &self.sources[row] {
+            OverlaySource::Inner(inner_id) => self.inner.read(*inner_id, format, offset, dst),
+            OverlaySource::Loose(relative) => {
+                if format == Format::Raw {
+                    if offset >= entry.size {
+                        return Ok(0);
+                    }
+                    let want = entry.size.saturating_sub(offset).min(dst.len() as u64) as usize;
+                    let mut file = self.loose.open(relative)?;
+                    file.seek(SeekFrom::Start(offset))?;
+                    let mut read = 0;
+                    while read < want {
+                        let count = file.read(&mut dst[read..want])?;
+                        if count == 0 {
+                            break;
+                        }
+                        read += count;
+                    }
+                    if read == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    return Ok(read);
+                }
+                self.cache.read(id, format, offset, dst, || {
+                    if entry.size > vfs::MAX_RESOURCE_BYTES as u64 {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let mut bytes = vec![0; entry.size as usize];
+                    self.loose.open(relative)?.read_exact(&mut bytes)?;
+                    vfs::convert(format, &bytes)
+                })
+            }
+        }
+    }
 }
 
 fn browse<R: Read + Seek + 'static>(
