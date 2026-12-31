@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 60
     env:
       HEAD_SHA: ${{ github.sha }}
-      COREKIT_SHA: 0799e98441e2d7ae71405dd9f212df2a72a4225e
+      COREKIT_SHA: f86a91f6ffdf951ce8e3c105ee6ef4ece44c4ad8
       ROUKAKU_SHA: 0ab1e4b5dbee880bc13bc37de6c20844b2688534
       MANAGER_SHA: 13e13bb11a370c15e759c7e6aee0a2be8c4056dd
       CARGO_HOME: ${{ github.workspace }}/cargo-home
