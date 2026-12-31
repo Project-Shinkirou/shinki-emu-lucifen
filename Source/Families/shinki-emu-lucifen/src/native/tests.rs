@@ -274,7 +274,25 @@ fn explicit_null_audio_session_delivers_cpu_frame_with_independent_lease() {
         reserved: 0,
         payload: abi::Bytes::from_static(b"null"),
     };
-    assert_eq!(unsafe { dispatch(output.session, &msg) }, abi::OK);
+    let mut session_state = abi::SessionState {
+        state: 0,
+        flags: 0,
+        context_epoch: 0,
+        output_epoch: 0,
+        error: abi::Error::default(),
+    };
+    let status = loop {
+        assert_eq!(
+            unsafe { api.state.unwrap()(output.session, &mut session_state, &mut error) },
+            abi::OK
+        );
+        msg.context_epoch = session_state.context_epoch;
+        let status = unsafe { dispatch(output.session, &msg) };
+        if status != abi::STALE_CONTEXT {
+            break status;
+        }
+    };
+    assert_eq!(status, abi::OK);
     assert!(replied);
     replied = false;
     msg.method = 1;
