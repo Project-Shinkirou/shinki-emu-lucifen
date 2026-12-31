@@ -38,10 +38,9 @@ jobs:
       targets: ${{ steps.matrix.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
-          ref: refs/heads/main
-          fetch-depth: 0
+          ref: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'refs/heads/main' || github.sha }}
+          fetch-depth: ${{ github.event_name == 'push' && github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
       - name: Require the owner repository and main ancestry
         id: tag
@@ -58,32 +57,25 @@ jobs:
           fi
           web=$(git show "$GITHUB_SHA:.shinki/web-target.json" | jq -er '.target | select(. == "wasm32-unknown-emscripten")')
           echo "web=$web" >> "$GITHUB_OUTPUT"
+          ohos=$(git show "$GITHUB_SHA:.shinki/core.toml" | python3 -c 'import sys,tomllib; targets=tomllib.loads(sys.stdin.read())["ohos"]["targets"]; (target,)=[k for k,v in targets.items() if v["workflow"]]; print(target)')
+          echo "ohos=$ohos" >> "$GITHUB_OUTPUT"
           printf 'version=%s\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
       - name: Select the CI matrix
         id: matrix
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          WEB_TARGET: ${{ steps.tag.outputs.web }}
+          OHOS_TARGET: ${{ steps.tag.outputs.ohos }}
           STANDALONE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.standalone_only }}
-          ROWS: >-
-            [
-              {"target":"x86_64-pc-windows-msvc","runner":"windows-2022","mode":"standalone"},
-              {"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-24.04","mode":"standalone"},
-              {"target":"x86_64-apple-darwin","runner":"macos-15-intel","mode":"standalone"},
-              {"target":"aarch64-apple-darwin","runner":"macos-15","mode":"standalone"},
-              {"target":"aarch64-linux-android","runner":"ubuntu-24.04","mode":"standalone"},
-              {"target":"x86_64-linux-android","runner":"ubuntu-24.04","mode":"standalone"},
-              {"target":"aarch64-apple-ios","runner":"macos-15","mode":"signed-input"},
-              {"target":"aarch64-apple-ios-sim","runner":"macos-15","mode":"signed-input"},
-              {"target":"x86_64-apple-ios","runner":"macos-15-intel","mode":"signed-input"}
-            ]
         run: |
+          ROWS=$(git show "$GITHUB_SHA:.shinki/targets.json")
           rows=$(jq -c --arg release "$RELEASE_VERSION" --arg standalone "$STANDALONE_ONLY" 'map(select($standalone != "true" or .mode == "standalone"))' <<< "$ROWS")
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             rows=$(jq -c 'map(select(.target == "x86_64-unknown-linux-gnu"))' <<< "$rows")
           fi
           matrix=$(jq -c '{include: .}' <<< "$rows")
-          targets=$(jq -c 'map(select(.mode == "standalone" or .target == "aarch64-apple-ios") | .target) + ["aarch64-unknown-linux-ohos","wasm32-unknown-emscripten"]' <<< "$rows")
+          targets=$(jq -c --arg web "$WEB_TARGET" --arg ohos "$OHOS_TARGET" 'map(select(.mode == "standalone" or .target == "aarch64-apple-ios") | .target) + ([$ohos,$web] | map(select(length > 0)))' <<< "$rows")
           printf 'matrix=%s\ntargets=%s\n' "$matrix" "$targets" >> "$GITHUB_OUTPUT"
 
   core:
@@ -92,9 +84,9 @@ jobs:
       max-parallel: 2
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@df6b96652c9a7f23f2545df878a3d6420396ad05
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@0799e98441e2d7ae71405dd9f212df2a72a4225e
     with:
-      corekit-rev: df6b96652c9a7f23f2545df878a3d6420396ad05
+      corekit-rev: 0799e98441e2d7ae71405dd9f212df2a72a4225e
       platform-setup: true
       verify-product-runtime: true
       runner: ${{ matrix.runner }}
@@ -128,9 +120,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@df6b96652c9a7f23f2545df878a3d6420396ad05
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@0799e98441e2d7ae71405dd9f212df2a72a4225e
     with:
-      corekit-rev: df6b96652c9a7f23f2545df878a3d6420396ad05
+      corekit-rev: 0799e98441e2d7ae71405dd9f212df2a72a4225e
       plugin-id: shinki.emu.lucifen
       targets: ${{ needs.plan.outputs.targets }}
       artifact-pattern: '*-shinki.emu.lucifen-*'
