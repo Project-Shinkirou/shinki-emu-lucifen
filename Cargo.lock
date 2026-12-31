@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "shinki-emu-core-shinki-emu-lucifen"
-version = "0.1.0"
+version = "0.1.13"
 dependencies = [
  "shinki-emu-lucifen",
 ]
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "shinki-emu-lucifen"
-version = "0.1.0"
+version = "0.1.13"
 dependencies = [
  "encoding_rs",
  "kira",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "shinki-emu-lucifen-formats"
-version = "0.1.0"
+version = "0.1.13"
 dependencies = [
  "encoding_rs",
 ]

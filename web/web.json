@@ -3,7 +3,7 @@
   "plugin_id": "shinki.emu.lucifen",
   "family_id": "lucifen",
   "display_name": "Shinki Lucifen",
-  "version": "0.1.0-web.1",
+  "version": "0.1.13",
   "prebuilt": "out",
   "license": "GPL-3.0-only",
   "licenses": [
