@@ -23,6 +23,14 @@ android = target.endswith("-linux-android")
 if ios != (args.mode == "signed-input"):
     parser.error("iOS requires a signed input; OpenHarmony uses first-party-ohos.yml")
 library = "shinki-emu-core-shinki-emu-lucifen"
+if android:
+    ndk = os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_ROOT")
+    if not ndk:
+        parser.error("Android build requires ANDROID_NDK_HOME")
+    os.environ.setdefault(
+        "CARGO_NDK_SYSROOT_PATH",
+        str(Path(ndk) / "toolchains/llvm/prebuilt/linux-x86_64/sysroot"),
+    )
 os.environ["CARGO_INCREMENTAL"] = "0"
 if target.endswith("-apple-darwin"):
     os.environ["MACOSX_DEPLOYMENT_TARGET"] = "14.2"
